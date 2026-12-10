@@ -10,7 +10,7 @@ SOURCE_DIR ?= $(if $(wildcard src/main.c),src,tests/src)
 SOURCES = $(addprefix $(SOURCE_DIR)/,main.c package.c database.c repository.c install.c remote.c source.c)
 OBJECTS = $(SOURCES:.c=.o)
 
-.PHONY: all check install install-repo clean static
+.PHONY: all check install clean static
 all: pkgr
 
 pkgr: $(OBJECTS)
@@ -26,10 +26,6 @@ check: pkgr
 
 install: pkgr
 	install -Dm755 pkgr "$(DESTDIR)$(PREFIX)/bin/pkgr"
-
-install-repo:
-	install -d "$(DESTDIR)/usr/share/pkgr/repo"
-	install -m644 build/repo/*.pkgr.tar.gz "$(DESTDIR)/usr/share/pkgr/repo/"
 
 clean:
 	rm -f pkgr $(OBJECTS) $(OBJECTS:.o=.d)

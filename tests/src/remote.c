@@ -13,6 +13,7 @@
 #define INDEX_SIGNATURE "index.tsv.sig"
 #define CACHE_NAME "repository.index"
 #define CACHE_STAGE ".repository.index.new"
+#define PACKAGE_CACHE "var/cache/pkgr/packages"
 #define INDEX_LIMIT (8 * 1024 * 1024)
 
 bool repo_is_remote(const char *url)
@@ -26,12 +27,16 @@ static void check_url(const char *url)
         fail("remote repository requires an HTTPS base URL");
 }
 
-static void fetch(const char *url, const char *name, const char *path)
+static void fetch(const char *url, const char *name, const char *path, bool package)
 {
     char *address = path_join(url, name);
-    run_tool((char *[]){"curl", "-fsSL", "--proto", "=https", "--max-time", "120",
-                        "-o", (char *)path, "--", address, NULL},
-             (char *[]){"wget", "-q", "-T", "30", "-O", (char *)path, "--", address, NULL},
+    bool progress = package && interactive_output();
+    if (progress)
+        fprintf(stderr, "Downloading %s\n", name);
+    run_tool((char *[]){"curl", progress ? "-fSL#" : "-fsSL", "--proto", "=https",
+                        "--max-time", "120", "-o", (char *)path, "--", address, NULL},
+             progress ? (char *[]){"wget", "-T", "30", "-O", (char *)path, "--", address, NULL}
+                      : (char *[]){"wget", "-q", "-T", "30", "-O", (char *)path, "--", address, NULL},
              STDERR_FILENO);
     free(address);
 }
@@ -123,8 +128,10 @@ void repo_sync(const char *root, const char *url)
     char key_digest[65];
     if (access(key, R_OK) != 0)
         syserror("read repository public key", key);
-    fetch(url, INDEX_NAME, index);
-    fetch(url, INDEX_SIGNATURE, signature);
+    if (interactive_output())
+        fputs("Refreshing the signed package index...\n", stderr);
+    fetch(url, INDEX_NAME, index, false);
+    fetch(url, INDEX_SIGNATURE, signature, false);
     struct stat status;
     if (stat(index, &status) != 0)
         syserror("stat", index);
@@ -226,6 +233,95 @@ void remote_search(const char *root, const char *url, const char *filter)
     fclose(index);
 }
 
+static int open_package_cache(struct database db)
+{
+    static int cache = -1;
+    if (cache < 0) {
+        char name[NAME_MAX + 1];
+        cache = pkg_parent(db.root, PACKAGE_CACHE "/unused", true, name);
+        struct stat status;
+        if (fstat(cache, &status) != 0)
+            syserror("inspect", PACKAGE_CACHE);
+        if (status.st_uid != geteuid() || (status.st_mode & (S_IWGRP | S_IWOTH)))
+            fail("package cache must be owned and writable only by the installing user");
+    }
+    return cache;
+}
+
+static char *pending_download;
+
+static void cleanup_download(void)
+{
+    if (pending_download)
+        unlink(pending_download);
+}
+
+static const char *download_to_cache(const char *directory, const char *url, const char *name)
+{
+    static bool registered;
+    if (!registered && atexit(cleanup_download) != 0)
+        fail("cannot register download cleanup");
+    registered = true;
+
+    char *path = path_join(directory, ".download.XXXXXX");
+    int fd = mkstemp(path);
+    if (fd < 0)
+        syserror("create package download", path);
+    close(fd);
+    pending_download = path;
+    fetch(url, name, pending_download, true);
+    return pending_download;
+}
+
+static char *cached_package(struct database db, const char *url, const struct index_entry *entry)
+{
+    int cache = open_package_cache(db);
+    char directory[80];
+    // Keep the cache pinned while the transaction reads its archives.
+    snprintf(directory, sizeof(directory), "/proc/%ld/fd/%d", (long)getpid(), cache);
+    char filename[64 + sizeof(PACKAGE_SUFFIX)];
+    snprintf(filename, sizeof(filename), "%s" PACKAGE_SUFFIX, entry->digest);
+    char *archive = path_join(directory, filename);
+
+    char digest[65];
+    bool reuse = false;
+    struct stat status;
+    if (fstatat(cache, filename, &status, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(status.st_mode) || status.st_uid != geteuid() ||
+            (status.st_mode & (S_IWGRP | S_IWOTH)))
+            fail("invalid cache entry for %s", entry->filename);
+        file_digest(archive, digest);
+        reuse = !strcmp(digest, entry->digest);
+    } else if (errno != ENOENT) {
+        syserror("inspect cached package", entry->filename);
+    }
+
+    const char *path = archive;
+    if (reuse && interactive_output())
+        fprintf(stderr, "Using cached %s\n", entry->filename);
+    if (!reuse) {
+        path = download_to_cache(directory, url, entry->filename);
+        file_digest(path, digest);
+        if (strcmp(digest, entry->digest))
+            fail("SHA-256 mismatch for %s", entry->filename);
+    }
+
+    struct package pkg = {0};
+    pkg_read(path, &pkg, -1, true);
+    if (strcmp(pkg.name, entry->name) || strcmp(pkg.version, entry->version) ||
+        strcmp(pkg.arch, entry->arch))
+        fail("package metadata differs from the signed index: %s", entry->filename);
+    pkg_free(&pkg);
+
+    if (!reuse) {
+        if (rename(path, archive) != 0)
+            syserror("publish cached package", entry->filename);
+        free(pending_download);
+        pending_download = NULL;
+    }
+    return archive;
+}
+
 char *remote_find(struct database db, const char *root, const char *url,
                   struct package_requirement requirement, const char *newer_than)
 {
@@ -267,17 +363,11 @@ char *remote_find(struct database db, const char *root, const char *url,
         fail("package %s is unavailable for %s in %s", name, system.machine, url);
     }
 
-    char *artifact = path_join(temp_directory(), filename);
-    fetch(url, filename, artifact);
-    char digest[65];
-    file_digest(artifact, digest);
-    if (strcmp(digest, expected_digest))
-        fail("SHA-256 mismatch for %s", filename);
-    struct package pkg = {0};
-    pkg_read(artifact, &pkg, -1, true);
-    if (strcmp(pkg.name, name) || strcmp(pkg.version, version) || strcmp(pkg.arch, arch))
-        fail("package metadata differs from the signed index: %s", filename);
-    pkg_free(&pkg);
+    struct index_entry selected = {
+        .name = (char *)name, .version = version, .arch = arch,
+        .digest = expected_digest, .filename = filename
+    };
+    char *artifact = cached_package(db, url, &selected);
     free(arch);
     free(version);
     free(filename);
@@ -294,7 +384,10 @@ char *pkgr_release(const char *newer_than)
     const char *filename = "pkgr-update.pkgr.tar.gz";
     char *address = path_join(url, filename);
     char *artifact = path_join(temp_directory(), filename);
-    run_tool((char *[]){"curl", "-q", "-fsSL", "--proto", "=https",
+    bool progress = interactive_output();
+    if (progress)
+        fputs("Downloading the pkgr release...\n", stderr);
+    run_tool((char *[]){"curl", "-q", progress ? "-fSL#" : "-fsSL", "--proto", "=https",
                         "--proto-redir", "=https", "--max-time", "120",
                         "-o", artifact, "--", address, NULL}, NULL, STDERR_FILENO);
     free(address);

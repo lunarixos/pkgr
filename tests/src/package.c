@@ -10,25 +10,22 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #define META_LIMIT 65536
 
-static char *build_directory;
 static char *temporary_archive;
 
-static void clean_build(void)
+static void clean_archive(void)
 {
     if (temporary_archive)
         unlink(temporary_archive);
-    remove_tree(build_directory);
 }
 
 static void register_cleanup(void)
 {
     static bool registered;
-    if (!registered && atexit(clean_build) != 0)
+    if (!registered && atexit(clean_archive) != 0)
         fail("cannot register temporary file cleanup");
     registered = true;
 }
@@ -574,57 +571,4 @@ char *pkg_pack(const char *manifest, const char *root)
     temporary_archive = NULL;
     pkg_free(&pkg);
     return filename;
-}
-
-char *pkg_build(const char *recipe)
-{
-    if (geteuid() == 0)
-        fail("run source builds as a regular user, then install the resulting archive");
-    char *directory = realpath(recipe, NULL);
-    if (!directory && errno == ENOENT && valid_token(recipe)) {
-        const char *recipes = getenv("PKGR_RECIPES");
-        char *path = path_join(recipes && *recipes ? recipes : "packages", recipe);
-        directory = realpath(path, NULL);
-        if (!directory && errno == ENOENT && (!recipes || !*recipes)) {
-            free(path);
-            path = path_join("/usr/share/pkgr/recipes", recipe);
-            directory = realpath(path, NULL);
-        }
-        free(path);
-    }
-    if (!directory)
-        syserror("resolve", recipe);
-    char *manifest = path_join(directory, "package.info");
-    char *script = path_join(directory, "build.sh");
-    if (access(manifest, R_OK) || access(script, R_OK))
-        syserror("read recipe", recipe);
-
-    register_cleanup();
-    build_directory = copy_string("/tmp/pkgr-build.XXXXXX");
-    if (!mkdtemp(build_directory))
-        syserror("create", build_directory);
-    char *stage = path_join(build_directory, "stage");
-    if (mkdir(stage, 0755) != 0)
-        syserror("create", stage);
-    pid_t child = fork();
-    if (child < 0)
-        syserror("fork", script);
-    if (child == 0) {
-        if (dup2(STDERR_FILENO, STDOUT_FILENO) >= 0 && chdir(directory) == 0)
-            execl("/bin/sh", "sh", script, stage, build_directory, (char *)NULL);
-        dprintf(STDERR_FILENO, "pkgr: run %s: %s\n", script, strerror(errno));
-        _exit(127);
-    }
-    int status;
-    while (waitpid(child, &status, 0) < 0)
-        if (errno != EINTR)
-            syserror("wait for", script);
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        fail("build failed: %s", script);
-    char *result = pkg_pack(manifest, stage);
-    free(stage);
-    free(script);
-    free(manifest);
-    free(directory);
-    return result;
 }

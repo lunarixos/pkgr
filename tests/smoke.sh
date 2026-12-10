@@ -26,6 +26,26 @@ cmp short-help long-help
 "$pkgr" --version >long-version
 cmp short-version long-version
 expect_failure "$pkgr" unknown-command
+if [ "$(id -u)" -ne 0 ]; then
+    mkdir -p plain-project build-root
+    cat >plain-project/Makefile <<'EOF'
+all:
+	@printf 'built\n' >example
+
+install:
+	case "$(DESTDIR)" in "$(PKGR_TEST_WORK)"/*) ;; *) exit 1;; esac
+	install -Dm644 example "$(DESTDIR)$(PREFIX)/share/plain-project/example"
+EOF
+    printf 'exit 1\n' >plain-project/build.sh
+    build_cache="$PWD/user cache"
+    XDG_CACHE_HOME="$build_cache" PKGR_TEST_WORK="$build_cache/pkgr/builds" \
+        "$pkgr" --root build-root install --build ./plain-project
+    test -d "$build_cache/pkgr/builds"
+    test -z "$(ls -A "$build_cache/pkgr/builds")"
+    test "$(cat build-root/usr/share/plain-project/example)" = built
+    "$pkgr" --root build-root remove plain-project
+    test ! -e build-root/usr/share/plain-project/example
+fi
 mkdir -p root/usr/bin stage/usr/bin stage/usr/share/pkgr-test
 printf 'original\n' >stage/usr/bin/example
 printf 'old documentation\n' >stage/usr/share/pkgr-test/old
@@ -262,4 +282,53 @@ sed -i 's/name=opendoas/name=sudo/' package.info
 sudo_package="$("$pkgr" pack package.info stage)"
 "$pkgr" --root admin install "./$sudo_package"
 test -u admin/usr/bin/sudo
+(
+    mkdir -p cache-root remote tools cache-stage/usr/bin
+    printf 'cached package payload\n' >cache-stage/usr/bin/cache-example
+    printf 'name=cache-test\nversion=1\narch=noarch\n' >cache-package.info
+    package=$("$pkgr" pack cache-package.info cache-stage)
+    mv "$package" remote/
+    "$pkgr" index remote >remote/index.tsv
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out cache-key.pem 2>/dev/null
+    openssl pkey -in cache-key.pem -pubout -out cache-public.pem
+    openssl dgst -sha256 -sign cache-key.pem -out remote/index.tsv.sig remote/index.tsv
+    cat >tools/curl <<'EOF'
+#!/bin/sh
+set -eu
+while [ "$1" != -o ]; do shift; done
+test "$3" = --
+name=${4##*/}
+printf '%s\n' "$name" >>"$PKGR_TEST_REQUESTS"
+cp -- "$PKGR_TEST_SERVER/$name" "$2"
+EOF
+    chmod +x tools/curl
+    export PATH="$PWD/tools:$PATH"
+    export PKGR_TEST_SERVER="$PWD/remote" PKGR_TEST_REQUESTS="$PWD/requests"
+    export PKGR_REPO_KEY="$PWD/cache-public.pem" PKGR_REPO=https://repo.example.invalid
+    "$pkgr" --root cache-root install cache-test
+    set -- cache-root/var/cache/pkgr/packages/*.pkgr.tar.gz
+    test "$#" -eq 1
+    cached=$1
+    cmp "remote/$package" "$cached"
+
+    "$pkgr" --root cache-root remove cache-test
+    mv "remote/$package" saved-package
+    "$pkgr" --root cache-root install cache-test
+    test "$(grep -Fxc "$package" requests)" -eq 1
+    "$pkgr" --root cache-root remove cache-test
+
+    printf 'truncated archive\n' >"$cached"
+    mv saved-package "remote/$package"
+    "$pkgr" --root cache-root install cache-test
+    test "$(grep -Fxc "$package" requests)" -eq 2
+    cmp "remote/$package" "$cached"
+    "$pkgr" --root cache-root remove cache-test
+
+    rm "$cached"
+    printf 'invalid download\n' >"remote/$package"
+    expect_failure "$pkgr" --root cache-root install cache-test
+    grep -F 'SHA-256 mismatch' expected.err
+    test -z "$(ls -A cache-root/var/cache/pkgr/packages)"
+)
+
 printf 'smoke tests passed\n'

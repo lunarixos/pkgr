@@ -71,7 +71,6 @@ static void plan_package(struct install_plan *plan, const char *expression, char
     if (expression && strcmp(requirement.name, pkg.name))
         fail("expected %s but archive contains %s", requirement.name, pkg.name);
     db_check_install(plan->db, &pkg, &before, upgrade);
-    pkg_free(&before);
 
     struct dependency current = { pkg.name, parent };
     for (size_t i = 0; i < pkg.dependency_count; ++i)
@@ -79,30 +78,46 @@ static void plan_package(struct install_plan *plan, const char *expression, char
 
     plan->entries = grow_array(plan->entries, plan->count + 1, sizeof(*plan->entries));
     plan->entries[plan->count++] = (struct package_change){
-        .name = copy_string(pkg.name), .path = path, .version = copy_string(pkg.version), .upgrade = upgrade
+        .name = copy_string(pkg.name), .path = path, .version = copy_string(pkg.version),
+        .previous_version = upgrade ? copy_string(before.version) : NULL, .upgrade = upgrade
     };
+    pkg_free(&before);
     pkg_free(&pkg);
 }
 
-static void apply_plan(struct install_plan *plan)
+static bool apply_plan(struct install_plan *plan, bool confirm)
 {
-    db_apply(plan->db, plan->entries, plan->count);
+    if (interactive_output() && plan->count) {
+        for (size_t i = 0; i < plan->count; ++i) {
+            const struct package_change *change = &plan->entries[i];
+            if (change->upgrade)
+                fprintf(stderr, "  Upgrade %s %s -> %s\n", change->name,
+                        change->previous_version, change->version);
+            else
+                fprintf(stderr, "  Install %s %s\n", change->name, change->version);
+        }
+    }
+    bool proceed = !plan->count || !confirm || confirm_changes("Apply these changes?");
+    if (proceed)
+        db_apply(plan->db, plan->entries, plan->count);
     for (size_t i = 0; i < plan->count; ++i) {
         free(plan->entries[i].path);
         free(plan->entries[i].name);
         free(plan->entries[i].version);
+        free(plan->entries[i].previous_version);
     }
     free(plan->entries);
+    return proceed;
 }
 
-void install_package(struct database db, const char *root, const char *repo,
-                     const char *name, const char *path, bool upgrade)
+bool install_package(struct database db, const char *root, const char *repo,
+                     const char *name, const char *path, bool upgrade, bool confirm)
 {
     if (db.dir < 0)
         fail("no packages installed in this root");
     struct install_plan plan = { .db = db, .root = root, .repo = repo };
     plan_package(&plan, name, path ? copy_string(path) : NULL, upgrade, NULL, 0);
-    apply_plan(&plan);
+    return apply_plan(&plan, confirm);
 }
 
 static void plan_upgrade(struct install_plan *plan, const char *name, bool from_release)
@@ -118,8 +133,8 @@ static void plan_upgrade(struct install_plan *plan, const char *name, bool from_
         plan_package(plan, name, archive, true, NULL, 0);
 }
 
-void upgrade_packages(struct database db, const char *root, const char *repo,
-                      const char *name, bool from_release)
+bool upgrade_packages(struct database db, const char *root, const char *repo,
+                      const char *name, bool from_release, bool confirm)
 {
     struct install_plan plan = { .db = db, .root = root, .repo = repo };
     if (name) {
@@ -137,5 +152,5 @@ void upgrade_packages(struct database db, const char *root, const char *repo,
         if (!plan.count)
             puts("No package updates available in the selected repository");
     }
-    apply_plan(&plan);
+    return apply_plan(&plan, confirm);
 }

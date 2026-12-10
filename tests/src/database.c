@@ -16,7 +16,7 @@
 #define BATCH ".batch"
 #define DONE ".done"
 
-static int pkg_parent(int root, const char *path, bool create, char name[NAME_MAX + 1])
+int pkg_parent(int root, const char *path, bool create, char name[NAME_MAX + 1])
 {
     int fd = fcntl(root, F_DUPFD_CLOEXEC, 3);
     if (fd < 0)
@@ -618,7 +618,10 @@ void db_apply(struct database db, const struct package_change *changes, size_t c
     struct package *after = calloc(count, sizeof(*after));
     if (!before || !after)
         fail("out of memory");
+    bool progress = interactive_output();
     for (size_t i = 0; i < count; ++i) {
+        if (progress)
+            fprintf(stderr, "Preparing (%zu/%zu) %s\n", i + 1, count, changes[i].name);
         int work = batch_package(batch, i, true);
         pkg_read(changes[i].path, &after[i], work, false);
         if (strcmp(changes[i].name, after[i].name) || strcmp(changes[i].version, after[i].version))
@@ -636,6 +639,9 @@ void db_apply(struct database db, const struct package_change *changes, size_t c
 
     start_work(db, BATCH);
     for (size_t i = 0; i < count; ++i) {
+        if (progress)
+            fprintf(stderr, "%s (%zu/%zu) %s\n", changes[i].upgrade ? "Upgrading" : "Installing",
+                    i + 1, count, after[i].name);
         int work = batch_package(batch, i, false);
         update_files(db, work, &before[i], &after[i]);
         replace_record(db.dir, work, after[i].name, &after[i]);
@@ -702,7 +708,7 @@ void db_adopt(struct database db, const char *path)
     pkg_free(&after);
 }
 
-void db_remove(struct database db, const char *name)
+void db_remove(struct database db, const char *name, bool confirm)
 {
     struct package before = {0}, empty = {0};
     if (db.dir < 0 || !installed(db.dir, name, &before))
@@ -710,6 +716,12 @@ void db_remove(struct database db, const char *name)
     if (before.essential || !strcmp(name, "pkgr"))
         fail("%s is an essential system package", name);
     check_dependents(db.dir, name);
+    if (interactive_output())
+        fprintf(stderr, "  Remove %s %s\n", before.name, before.version);
+    if (confirm && !confirm_changes("Remove this package?")) {
+        pkg_free(&before);
+        return;
+    }
     int work = prepare_work(db);
     prepare_records(db, work, &before, &empty);
     start_work(db, PENDING);

@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-#define PKGR_VERSION "0.5.3"
+#define PKGR_VERSION "0.6.4"
 #define DEFAULT_REPO "usr/share/pkgr/repo"
 #define PACKAGE_SUFFIX ".pkgr.tar.gz"
 #define INDEX_HEADER "PKGR-INDEX-1\n"
@@ -32,6 +32,7 @@ struct package_change {
     char *name;
     char *path;
     char *version;
+    char *previous_version;
     bool upgrade;
 };
 
@@ -65,6 +66,9 @@ void run_tool(char *const args[], char *const fallback[], int output);
 void sync_fd(int fd, const char *path);
 bool valid_token(const char *text);
 bool has_suffix(const char *str, const char *suffix);
+bool interactive_output(void);
+bool needs_confirmation(bool assume_yes);
+bool confirm_changes(const char *question);
 
 struct package_requirement pkg_requirement(const char *expression);
 bool pkg_satisfies(struct package_requirement requirement, const char *version);
@@ -77,7 +81,6 @@ const struct package_file *pkg_file(const struct package *pkg, const char *path)
 bool pkg_has_file(const struct package *pkg, const char *path);
 void pkg_read(const char *path, struct package *pkg, int stage, bool metadata_only);
 char *pkg_pack(const char *manifest, const char *root);
-char *pkg_build(const char *recipe);
 void pkg_print(const struct package *pkg);
 char *repo_find(const char *directory, struct package_requirement requirement,
                 const char *newer_than);
@@ -92,12 +95,13 @@ void remote_search(const char *root, const char *url, const char *filter);
 char *remote_find(struct database db, const char *root, const char *url,
                   struct package_requirement requirement, const char *newer_than);
 char *pkgr_release(const char *newer_than);
-void install_package(struct database db, const char *root, const char *repo,
-                     const char *name, const char *path, bool upgrade);
+bool install_package(struct database db, const char *root, const char *repo,
+                     const char *name, const char *path, bool upgrade, bool confirm);
 
-void upgrade_packages(struct database db, const char *root, const char *repo,
-                      const char *name, bool from_release);
+bool upgrade_packages(struct database db, const char *root, const char *repo,
+                      const char *name, bool from_release, bool confirm);
 
+int pkg_parent(int root, const char *path, bool create, char name[NAME_MAX + 1]);
 struct database db_open(const char *path, bool create);
 void db_close(struct database db);
 bool db_installed(struct database db, const char *name, struct package *pkg);
@@ -105,7 +109,7 @@ void db_check_install(struct database db, const struct package *pkg,
                       struct package *before, bool upgrade);
 void db_apply(struct database db, const struct package_change *changes, size_t count);
 void db_adopt(struct database db, const char *path);
-void db_remove(struct database db, const char *name);
+void db_remove(struct database db, const char *name, bool confirm);
 char **db_package_names(struct database db, size_t *count);
 void db_list(struct database db);
 void db_info(struct database db, const char *name);

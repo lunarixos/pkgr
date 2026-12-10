@@ -1,5 +1,6 @@
 #include "pkgr.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
@@ -123,13 +124,54 @@ bool has_suffix(const char *str, const char *suffix)
     return length >= ending && !strcmp(str + length - ending, suffix);
 }
 
+bool interactive_output(void)
+{
+    return isatty(STDERR_FILENO);
+}
+
+bool needs_confirmation(bool assume_yes)
+{
+    return !assume_yes && interactive_output() && isatty(STDIN_FILENO);
+}
+
+bool confirm_changes(const char *question)
+{
+    char *line = NULL;
+    size_t capacity = 0;
+    bool confirmed = false;
+    for (;;) {
+        fprintf(stderr, "%s [Y/n] ", question);
+        if (getline(&line, &capacity, stdin) < 0) {
+            fputc('\n', stderr);
+            break;
+        }
+        char *answer = line;
+        while (isspace((unsigned char)*answer))
+            ++answer;
+        size_t length = strlen(answer);
+        while (length && isspace((unsigned char)answer[length - 1]))
+            answer[--length] = '\0';
+        if (!length || !strcasecmp(answer, "y") || !strcasecmp(answer, "yes")) {
+            confirmed = true;
+            break;
+        }
+        if (!strcasecmp(answer, "n") || !strcasecmp(answer, "no"))
+            break;
+        fputs("Enter y or n.\n", stderr);
+    }
+    if (!confirmed)
+        fputs("Cancelled.\n", stderr);
+    free(line);
+    return confirmed;
+}
+
 static const char *const usage =
     "Usage: pkgr [--root DIR] [--repo LOCATION] COMMAND [ARGS]\n"
     "\n"
     "Commands:\n"
     "  pack MANIFEST STAGE       Package a staged filesystem into the current directory\n"
-    "  build RECIPE              Build and package a local source recipe\n"
-    "  build URL [DIR [REF]]     Build a recipe from a Git checkout\n"
+    "  build DIRECTORY           Build and package a project or recipe\n"
+    "  build URL [DIR [REF]]     Build a project from a Git checkout\n"
     "  install NAME|FILE         Install a package from a repository or file\n"
     "  install --build SOURCE    Build and install; Git sources accept [DIR [REF]]\n"
     "  index DIRECTORY           Write a binary repository index to stdout\n"
@@ -144,10 +186,14 @@ static const char *const usage =
     "  adopt FILE                Register matching files from a trusted archive\n"
     "  recover                   Recover an interrupted package transaction\n"
     "\n"
+    "Source builds on Lunarix require base-devel.\n"
+    "\n"
     "Options:\n"
     "  -r, --root DIR            Installation root (default /)\n"
     "  -R, --repo LOCATION       Local directory or HTTPS repository (overrides PKGR_REPO and\n"
     "                            <root>/usr/share/pkgr/repo)\n"
+    "  -y, --yes                 Skip confirmation for package changes\n"
+    "                            Also accepted after install, upgrade, or remove\n"
     "  -h, --help                Show help\n"
     "  -v, --version             Show the version\n";
 
@@ -155,6 +201,11 @@ static int usage_error(const char *message)
 {
     fprintf(stderr, "pkgr: %s\nTry 'pkgr --help'.\n", message);
     return 2;
+}
+
+static bool yes_option(const char *argument)
+{
+    return !strcmp(argument, "-y") || !strcmp(argument, "--yes");
 }
 
 static char *repository_path(const char *root, const char *configured)
@@ -190,6 +241,8 @@ static void deploy_boot(const char *root)
 {
     if (strcmp(root, "/") || access("/etc/lunarix/boot.conf", F_OK) != 0)
         return;
+    if (interactive_output())
+        fputs("Updating boot files...\n", stderr);
     run_tool((char *[]) { "/usr/sbin/lunarix-boot-update", NULL }, NULL, STDERR_FILENO);
 }
 
@@ -198,24 +251,29 @@ int main(int argc, char **argv)
     static const struct option options[] = {
         {"root", required_argument, NULL, 'r'},
         {"repo", required_argument, NULL, 'R'},
+        {"yes", no_argument, NULL, 'y'},
         {"help", no_argument, NULL, 'h'},
         {"version", no_argument, NULL, 'v'},
         {0, 0, NULL, 0},
     };
     const char *root = "/";
     const char *repo = getenv("PKGR_REPO");
-    bool explicit_repo = false;
+    bool explicit_repo = false, explicit_root = false, assume_yes = false;
     int opt;
-    while ((opt = getopt_long(argc, argv, "+r:R:hv", options, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "+r:R:yhv", options, NULL)) != -1) {
         switch (opt) {
         case 'r':
             root = optarg;
+            explicit_root = true;
             break;
         case 'R':
             if (!*optarg)
                 return usage_error("repository path cannot be empty");
             repo = optarg;
             explicit_repo = true;
+            break;
+        case 'y':
+            assume_yes = true;
             break;
         case 'h':
             fputs(usage, stdout);
@@ -233,6 +291,20 @@ int main(int argc, char **argv)
     const char *command = argv[optind++];
     int count = argc - optind;
     char **args = argv + optind;
+    bool install = !strcmp(command, "install");
+    bool upgrade = !strcmp(command, "upgrade");
+    bool remove = !strcmp(command, "remove");
+    if (install || upgrade || remove) {
+        if (count && yes_option(args[0])) {
+            assume_yes = true;
+            ++args;
+            --count;
+        }
+        if (count > 1 && yes_option(args[count - 1])) {
+            assume_yes = true;
+            --count;
+        }
+    }
     if (!strcmp(command, "help") ||
         (count == 1 && (!strcmp(args[0], "-h") || !strcmp(args[0], "--help")))) {
         fputs(usage, stdout);
@@ -248,7 +320,7 @@ int main(int argc, char **argv)
     }
     if (!strcmp(command, "build")) {
         if (count < 1 || count > 3)
-            return usage_error("build requires RECIPE or URL [DIR [REF]]");
+            return usage_error("build requires DIRECTORY or URL [DIR [REF]]");
         char *result = build_source(count, args);
         puts(result);
         free(result);
@@ -286,6 +358,15 @@ int main(int argc, char **argv)
     }
 
 
+    if (count == 1 && !explicit_root && install && valid_token(args[0]) &&
+        !has_suffix(args[0], PACKAGE_SUFFIX) && geteuid() != 0 && !repo &&
+        access("/etc/lunarix", F_OK) == 0) {
+        execv("/usr/bin/sudo", assume_yes
+              ? (char *[]){"sudo", "/usr/bin/pkgr", "--yes", "install", args[0], NULL}
+              : (char *[]){"sudo", "/usr/bin/pkgr", "install", args[0], NULL});
+        syserror("execute", "/usr/bin/sudo");
+    }
+
     char *configured = repo && *repo ? NULL : configured_repository(root);
     if (configured)
         repo = configured;
@@ -309,16 +390,13 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    bool install = !strcmp(command, "install");
-    bool upgrade = !strcmp(command, "upgrade");
-    bool remove = !strcmp(command, "remove");
     bool info = !strcmp(command, "info");
     if (!install && !upgrade && !remove && !info)
         return usage_error("unknown command");
 
     bool build = install && count && !strcmp(args[0], "--build");
     if (build && (count < 2 || count > 4))
-        return usage_error("install --build requires RECIPE or URL [DIR [REF]]");
+        return usage_error("install --build requires DIRECTORY or URL [DIR [REF]]");
     if (!build && count != 1)
         return usage_error("expected one package name or file");
     if (info && (strchr(args[0], '/') || has_suffix(args[0], PACKAGE_SUFFIX))) {
@@ -330,6 +408,9 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    bool confirm = needs_confirmation(assume_yes);
+    if (build && interactive_output())
+        fprintf(stderr, "Building %s...\n", args[1]);
     char *artifact = build ? build_source(count - 1, args + 1) : NULL;
     if (install || upgrade) {
         const char *target = artifact ? artifact : args[0];
@@ -337,22 +418,21 @@ int main(int argc, char **argv)
         bool by_name = !artifact && valid_token(target) && !has_suffix(target, PACKAGE_SUFFIX);
         bool from_release = upgrade && !strcmp(target, "pkgr") && !explicit_repo;
         char *directory = repository_path(root, repo);
-        if (upgrade && (all || by_name) && !from_release && repo_is_remote(directory))
+        if ((all || by_name) && !from_release && repo_is_remote(directory))
             repo_sync(root, directory);
         struct database db = db_open(root, install);
-        if (upgrade && (all || by_name))
-            upgrade_packages(db, root, directory, all ? NULL : target, from_release);
-        else
-            install_package(db, root, directory, by_name ? target : NULL,
-                            by_name ? NULL : target, upgrade);
-        if (upgrade)
+        bool proceed = upgrade && (all || by_name)
+            ? upgrade_packages(db, root, directory, all ? NULL : target, from_release, confirm)
+            : install_package(db, root, directory, by_name ? target : NULL,
+                              by_name ? NULL : target, upgrade, confirm);
+        if (upgrade && proceed)
             deploy_boot(root);
         db_close(db);
         free(directory);
     } else {
         struct database db = db_open(root, false);
         if (remove)
-            db_remove(db, args[0]);
+            db_remove(db, args[0], confirm);
         else
             db_info(db, args[0]);
         db_close(db);
