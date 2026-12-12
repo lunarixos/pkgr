@@ -247,15 +247,13 @@ static void deploy_boot(const char *root)
 }
 
 
-static void activate_desktop(const char *root)
+static void prepare_system(const char *root)
 {
     char helper[] = "/usr/libexec/lunarix/desktop-session";
     struct stat root_status, init_root;
 
     if (strcmp(root, "/") || geteuid() != 0 ||
         access("/etc/lunarix/boot.conf", F_OK) != 0 ||
-        access("/usr/bin/seatd", X_OK) != 0 ||
-        access("/usr/bin/udevadm", X_OK) != 0 ||
         access(helper, X_OK) != 0 ||
         stat("/", &root_status) != 0 || stat("/proc/1/root", &init_root) != 0 ||
         root_status.st_dev != init_root.st_dev || root_status.st_ino != init_root.st_ino)
@@ -446,7 +444,7 @@ int main(int argc, char **argv)
             deploy_boot(root);
         db_close(db);
         if (proceed)
-            activate_desktop(root);
+            prepare_system(root);
         free(directory);
     } else {
         struct database db = db_open(root, false);
