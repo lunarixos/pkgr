@@ -45,6 +45,17 @@ EOF
     test "$(cat build-root/usr/share/plain-project/example)" = built
     "$pkgr" --root build-root remove plain-project
     test ! -e build-root/usr/share/plain-project/example
+
+    git init -q plain-project
+    git -C plain-project add Makefile
+    git -C plain-project -c user.name=pkgr -c user.email=pkgr@example.test \
+        commit --no-gpg-sign -qm fixture
+    git -C plain-project tag 1.2.3
+    built=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$test_dir/plain-project.insteadOf" \
+        GIT_CONFIG_VALUE_0=https://github.com/owner/plain-project XDG_CACHE_HOME="$build_cache" \
+        PKGR_TEST_WORK="$build_cache/pkgr/builds" \
+        "$pkgr" build github.com/owner/plain-project . 1.2.3)
+    "$pkgr" info "./$built" | grep -F 'Version:      1.2.3'
 fi
 mkdir -p root/usr/bin stage/usr/bin stage/usr/share/pkgr-test
 printf 'original\n' >stage/usr/bin/example

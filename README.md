@@ -109,10 +109,12 @@ need development libraries or tools beyond the base toolchain, such as Meson.
 
 ~~~sh
 pkgr build ./project
+pkgr build github.com/owner/repo
 pkgr build https://example.org/project.git
 pkgr build https://example.org/project.git . v1.2.3
 ~~~
 
+GitHub addresses beginning with `github.com/` are expanded to HTTPS.
 For Git URLs, the optional arguments select a directory inside the
 checkout and a Git revision. Use `.` for the repository root. With a
 `package.info` and `build.sh`, pkgr uses the recipe. Otherwise, it checks

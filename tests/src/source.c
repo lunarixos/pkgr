@@ -233,7 +233,13 @@ char *build_source(int argc, char **argv)
     if (geteuid() == 0)
         fail("run source builds as a regular user, then install the resulting archive");
     const char *launcher = build_environment();
-    const char *source = argv[0];
+    char *source = argv[0];
+    char *expanded_url = NULL;
+    if (!strncmp(source, "github.com/", sizeof("github.com/") - 1)) {
+        if (asprintf(&expanded_url, "https://%s", source) < 0)
+            fail("out of memory");
+        source = expanded_url;
+    }
     bool git = !strncmp(source, "https://", 8) || !strncmp(source, "ssh://", 6) ||
                !strncmp(source, "file://", 7);
     if (!git) {
@@ -248,7 +254,7 @@ char *build_source(int argc, char **argv)
         fail("invalid Git revision");
 
     char *checkout = path_join(build_workspace(), "source");
-    run_tool((char *[]){"git", "clone", "--", argv[0], checkout, NULL}, NULL, STDERR_FILENO);
+    run_tool((char *[]){"git", "clone", "--", source, checkout, NULL}, NULL, STDERR_FILENO);
     if (argc == 3)
         run_tool((char *[]){"git", "-C", checkout, "checkout", "--detach", argv[2], "--", NULL},
                  NULL, STDERR_FILENO);
@@ -265,5 +271,6 @@ char *build_source(int argc, char **argv)
     free(directory);
     free(path);
     free(checkout);
+    free(expanded_url);
     return archive;
 }
