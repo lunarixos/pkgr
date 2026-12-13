@@ -94,14 +94,20 @@ asset name. Lunarix uses that archive for offline updates too.
 
 ### Build from source
 
-On Lunarix, install `base-devel` as root from a repository that carries it.
+Build upstream source as a regular user and install the resulting archive with
+pkgr so upgrades and removal can track its files. On Lunarix, install the
+optional development tools you need.
 
 ~~~sh
-pkgr install base-devel
+sudo pkgr install base-devel
+sudo pkgr install meson  # adds Python
+sudo pkgr install rust   # adds rustc and Cargo
+sudo pkgr install clang
 ~~~
 
-Run the build as a regular user. pkgr uses the toolchain environment from
-`base-devel` automatically on Lunarix. Other Linux hosts use their own
+`base-devel` provides `bash`, `gcc`, `g++`, `make`, `cmake`, `ninja`,
+`pkg-config`, and Binutils on the normal terminal `PATH`. pkgr selects the
+Lunarix toolchain for builds automatically. Other Linux hosts use their own
 compilers and build tools. Git checkouts and build scratch files go under
 `$XDG_CACHE_HOME/pkgr/builds` or `~/.cache/pkgr/builds`. pkgr clears the
 individual workspace when the command exits normally. Some projects also
@@ -118,11 +124,15 @@ GitHub addresses beginning with `github.com/` are expanded to HTTPS.
 For Git URLs, the optional arguments select a directory inside the
 checkout and a Git revision. Use `.` for the repository root. With a
 `package.info` and `build.sh`, pkgr uses the recipe. Otherwise, it checks
-for a CMake, Meson, or Make build file, in that order. The project must
-support staging its install with `DESTDIR`. Automatic packages use the
-source name and the Git version, or version `0` for a plain directory.
-Use a recipe when you need to declare runtime dependencies or pass
-project-specific build options.
+for a CMake, Meson, Make, or Cargo build file, in that order. CMake, Meson,
+and Make projects must support staging their install with `DESTDIR`. Cargo
+projects need an installable binary target. For a workspace, select the
+member directory when building from a Git URL.
+
+Automatic packages use the source name and the Git version, or version `0`
+for a plain directory. On Lunarix they depend on `base-devel`, which provides
+the compiler runtime used by these builds. Use a recipe to declare other
+runtime dependencies or pass project-specific build options.
 
 `pkgr build` prints the archive filename. Install it as root with
 `pkgr install ./FILE.pkgr.tar.gz`, or combine the steps when using a

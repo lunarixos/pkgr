@@ -129,8 +129,14 @@ static void build_project(const char *directory, const char *launcher, const cha
         run_builder(directory, launcher, stage,
                     (char *[]){"make", "PREFIX=/usr", destdir, "install", NULL});
         free(destdir);
+    } else if (source_file(directory, "Cargo.toml")) {
+        char *prefix = path_join(stage, "usr");
+        char *locked = source_file(directory, "Cargo.lock") ? "--locked" : NULL;
+        run_builder(directory, launcher, "", (char *[]){"cargo", "install", "--path", ".",
+                    "--root", prefix, "--target-dir", build, "--no-track", locked, NULL});
+        free(prefix);
     } else {
-        fail("no supported build files in %s; use Make, CMake, Meson, or a pkgr recipe", directory);
+        fail("no supported build files in %s; use Make, CMake, Meson, Cargo, or a pkgr recipe", directory);
     }
 }
 
@@ -192,6 +198,11 @@ static char *build_directory(char *directory, const char *launcher, const char *
         if (!out)
             syserror("create", manifest);
         struct package package = {.name = name, .version = version, .arch = system.machine};
+        char *toolchain[] = {"base-devel"};
+        if (launcher) {
+            package.depends = toolchain;
+            package.dependency_count = 1;
+        }
         pkg_write(out, &package, false);
         if (fclose(out) != 0)
             syserror("write", manifest);

@@ -56,6 +56,24 @@ EOF
         PKGR_TEST_WORK="$build_cache/pkgr/builds" \
         "$pkgr" build github.com/owner/plain-project . 1.2.3)
     "$pkgr" info "./$built" | grep -F 'Version:      1.2.3'
+
+    if command -v cargo >/dev/null; then
+        mkdir -p rust-example/src
+        cat >rust-example/Cargo.toml <<'EOF'
+[package]
+name = "rust-example"
+version = "0.1.0"
+edition = "2021"
+EOF
+        printf 'fn main() { println!("built with Cargo"); }\n' >rust-example/src/main.rs
+        CARGO_HOME="$test_dir/cargo" cargo generate-lockfile --offline --manifest-path rust-example/Cargo.toml
+        CARGO_HOME="$test_dir/cargo" CARGO_NET_OFFLINE=true XDG_CACHE_HOME="$build_cache" \
+            "$pkgr" --root build-root install --build ./rust-example
+        test "$(build-root/usr/bin/rust-example)" = 'built with Cargo'
+        test ! -e build-root/usr/.crates.toml
+        test ! -e rust-example/target
+        "$pkgr" --root build-root remove rust-example
+    fi
 fi
 mkdir -p root/usr/bin stage/usr/bin stage/usr/share/pkgr-test
 printf 'original\n' >stage/usr/bin/example
