@@ -3,12 +3,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct install_target {
+    char *name;
+    const char *archive;
+};
+
 struct install_plan {
     struct database db;
     const char *root;
     const char *repo;
     struct package_change *entries;
     size_t count;
+    struct install_target *targets;
+    size_t target_count;
 };
 
 struct dependency {
@@ -32,6 +39,19 @@ static const struct package_change *planned(const struct install_plan *plan, con
     return NULL;
 }
 
+static const char *explicit_archive(const struct install_plan *plan, const char *name)
+{
+    for (size_t i = 0; i < plan->target_count; ++i)
+        if (!strcmp(plan->targets[i].name, name))
+            return plan->targets[i].archive;
+    return NULL;
+}
+
+bool package_name_arg(const char *argument)
+{
+    return valid_token(argument) && !has_suffix(argument, PACKAGE_SUFFIX);
+}
+
 static void plan_package(struct install_plan *plan, const char *expression, char *path,
                          bool upgrade, const struct dependency *parent, size_t depth)
 {
@@ -47,9 +67,10 @@ static void plan_package(struct install_plan *plan, const char *expression, char
                 fail("%s requires %s, but %s is selected", parent->name, expression, change->version);
             return;
         }
+        const char *archive = explicit_archive(plan, requirement.name);
         struct package installed = {0};
         bool exists = db_installed(plan->db, requirement.name, &installed);
-        if (exists && pkg_satisfies(requirement, installed.version)) {
+        if (!archive && exists && pkg_satisfies(requirement, installed.version)) {
             pkg_free(&installed);
             return;
         }
@@ -57,7 +78,7 @@ static void plan_package(struct install_plan *plan, const char *expression, char
             if (!strcmp(dep->name, requirement.name))
                 fail("dependency cycle involving %s", requirement.name);
 
-        path = find_archive(plan, requirement, installed.version);
+        path = archive ? copy_string(archive) : find_archive(plan, requirement, installed.version);
         if (!path)
             fail("%s requires %s, but %s is installed", parent->name, expression, installed.version);
         pkg_free(&installed);
@@ -70,6 +91,8 @@ static void plan_package(struct install_plan *plan, const char *expression, char
     pkg_read(path, &pkg, -1, true);
     if (expression && strcmp(requirement.name, pkg.name))
         fail("expected %s but archive contains %s", requirement.name, pkg.name);
+    if (parent && !pkg_satisfies(requirement, pkg.version))
+        fail("%s requires %s, but %s is selected", parent->name, expression, pkg.version);
     db_check_install(plan->db, &pkg, &before, upgrade);
 
     struct dependency current = { pkg.name, parent };
@@ -83,6 +106,13 @@ static void plan_package(struct install_plan *plan, const char *expression, char
     };
     pkg_free(&before);
     pkg_free(&pkg);
+}
+
+static int compare_changes(const void *left, const void *right)
+{
+    const struct package_change *a = left;
+    const struct package_change *b = right;
+    return strcmp(a->name, b->name);
 }
 
 static bool apply_plan(struct install_plan *plan, bool confirm)
@@ -108,6 +138,66 @@ static bool apply_plan(struct install_plan *plan, bool confirm)
     }
     free(plan->entries);
     return proceed;
+}
+
+static void add_target(struct install_plan *plan, const char *argument)
+{
+    const char *archive = NULL;
+    const char *name = argument;
+    struct package pkg = {0};
+    if (!package_name_arg(argument)) {
+        archive = argument;
+        pkg_read(archive, &pkg, -1, true);
+        struct package installed = {0};
+        db_check_install(plan->db, &pkg, &installed, false);
+        pkg_free(&installed);
+        name = pkg.name;
+    }
+
+    for (size_t i = 0; i < plan->target_count; ++i) {
+        struct install_target *target = &plan->targets[i];
+        if (strcmp(name, target->name))
+            continue;
+        if (archive && target->archive && strcmp(archive, target->archive))
+            fail("multiple archives requested for %s", name);
+        if (archive)
+            target->archive = archive;
+        pkg_free(&pkg);
+        return;
+    }
+    plan->targets[plan->target_count++] = (struct install_target){copy_string(name), archive};
+    pkg_free(&pkg);
+}
+
+bool install_packages(struct database db, const char *root, const char *repo,
+                      char *const *targets, size_t count, bool confirm)
+{
+    if (db.dir < 0)
+        fail("no packages installed in this root");
+    struct install_plan plan = { .db = db, .root = root, .repo = repo };
+    plan.targets = grow_array(NULL, count, sizeof(*plan.targets));
+    for (size_t i = 0; i < count; ++i)
+        add_target(&plan, targets[i]);
+
+    for (size_t i = 0; i < plan.target_count; ++i) {
+        const struct install_target *target = &plan.targets[i];
+        if (planned(&plan, target->name))
+            continue;
+        struct package installed = {0};
+        if (!target->archive && db_installed(db, target->name, &installed)) {
+            printf("%s %s is already installed\n", installed.name, installed.version);
+            pkg_free(&installed);
+            continue;
+        }
+        plan_package(&plan, target->name, target->archive ? copy_string(target->archive) : NULL,
+                     false, NULL, 0);
+    }
+    for (size_t i = 0; i < plan.target_count; ++i)
+        free(plan.targets[i].name);
+    free(plan.targets);
+    if (plan.count > 1)
+        qsort(plan.entries, plan.count, sizeof(*plan.entries), compare_changes);
+    return apply_plan(&plan, confirm);
 }
 
 bool install_package(struct database db, const char *root, const char *repo,

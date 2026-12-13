@@ -296,7 +296,7 @@ static const char *const usage =
     "  pack MANIFEST STAGE       Package a staged filesystem into the current directory\n"
     "  build DIRECTORY           Build and package a project or recipe\n"
     "  build URL [DIR [REF]]     Build a project from a Git checkout\n"
-    "  install NAME|FILE         Install a package from a repository or file\n"
+    "  install NAME|FILE ...     Install packages from a repository or files\n"
     "  install --build SOURCE    Build and install; Git sources accept [DIR [REF]]\n"
     "  index DIRECTORY           Write a binary repository index to stdout\n"
     "  sync                      Refresh the signed remote repository index\n"
@@ -444,6 +444,16 @@ int main(int argc, char **argv)
             --count;
         }
     }
+    if (install && count && strcmp(args[0], "--build")) {
+        int targets = 0;
+        for (int i = 0; i < count; ++i) {
+            if (yes_option(args[i]))
+                assume_yes = true;
+            else
+                args[targets++] = args[i];
+        }
+        count = targets;
+    }
     if (!strcmp(command, "help") ||
         (count == 1 && (!strcmp(args[0], "-h") || !strcmp(args[0], "--help")))) {
         fputs(usage, stdout);
@@ -497,12 +507,30 @@ int main(int argc, char **argv)
     }
 
 
-    if (count == 1 && !explicit_root && install && valid_token(args[0]) &&
-        !has_suffix(args[0], PACKAGE_SUFFIX) && geteuid() != 0 && !repo &&
+    if (install && count && strcmp(args[0], "--build")) {
+        for (int i = 0; i < count; ++i)
+            if (args[i][0] == '-')
+                return usage_error("invalid install option or package name");
+    }
+    bool named_install = install && count > 0;
+    bool any_name = false;
+    for (int i = 0; i < count; ++i) {
+        bool name = package_name_arg(args[i]);
+        named_install = named_install && name;
+        any_name = any_name || name;
+    }
+    if (named_install && !explicit_root && geteuid() != 0 && !repo &&
         access("/etc/lunarix", F_OK) == 0) {
-        execv("/usr/bin/sudo", assume_yes
-              ? (char *[]){"sudo", "/usr/bin/pkgr", "--yes", "install", args[0], NULL}
-              : (char *[]){"sudo", "/usr/bin/pkgr", "install", args[0], NULL});
+        char **sudo_args = grow_array(NULL, (size_t)count + 5, sizeof(*sudo_args));
+        size_t offset = 0;
+        sudo_args[offset++] = "sudo";
+        sudo_args[offset++] = "/usr/bin/pkgr";
+        if (assume_yes)
+            sudo_args[offset++] = "--yes";
+        sudo_args[offset++] = "install";
+        memcpy(sudo_args + offset, args, (size_t)count * sizeof(*args));
+        sudo_args[offset + count] = NULL;
+        execv("/usr/bin/sudo", sudo_args);
         syserror("execute", "/usr/bin/sudo");
     }
 
@@ -536,7 +564,7 @@ int main(int argc, char **argv)
     bool build = install && count && !strcmp(args[0], "--build");
     if (build && (count < 2 || count > 4))
         return usage_error("install --build requires DIRECTORY or URL [DIR [REF]]");
-    if (!build && count != 1)
+    if (!build && (count == 0 || (!install && count != 1)))
         return usage_error("expected one package name or file");
     if (info && (strchr(args[0], '/') || has_suffix(args[0], PACKAGE_SUFFIX))) {
         struct package pkg = {0};
@@ -554,16 +582,21 @@ int main(int argc, char **argv)
     if (install || upgrade) {
         const char *target = artifact ? artifact : args[0];
         bool all = upgrade && !strcmp(target, "--all");
-        bool by_name = !artifact && valid_token(target) && !has_suffix(target, PACKAGE_SUFFIX);
+        bool by_name = !artifact && package_name_arg(target);
+        bool batch = install && !build && count > 1;
         bool from_release = upgrade && !strcmp(target, "pkgr") && !explicit_repo;
         char *directory = repository_path(root, repo);
-        if ((all || by_name) && !from_release && repo_is_remote(directory))
+        if ((all || (batch ? any_name : by_name)) && !from_release && repo_is_remote(directory))
             repo_sync(root, directory);
         struct database db = db_open(root, install);
-        bool proceed = upgrade && (all || by_name)
-            ? upgrade_packages(db, root, directory, all ? NULL : target, from_release, confirm)
-            : install_package(db, root, directory, by_name ? target : NULL,
-                              by_name ? NULL : target, upgrade, confirm);
+        bool proceed;
+        if (batch)
+            proceed = install_packages(db, root, directory, args, (size_t)count, confirm);
+        else if (upgrade && (all || by_name))
+            proceed = upgrade_packages(db, root, directory, all ? NULL : target, from_release, confirm);
+        else
+            proceed = install_package(db, root, directory, by_name ? target : NULL,
+                                      by_name ? NULL : target, upgrade, confirm);
         if (upgrade && proceed)
             deploy_boot(root);
         db_close(db);

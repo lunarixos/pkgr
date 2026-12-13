@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-#define PKGR_VERSION "0.6.9"
+#define PKGR_VERSION "0.6.10"
 #define DEFAULT_REPO "usr/share/pkgr/repo"
 #define PACKAGE_SUFFIX ".pkgr.tar.gz"
 #define INDEX_HEADER "PKGR-INDEX-1\n"
@@ -104,6 +104,9 @@ void remote_search(const char *root, const char *url, const char *filter);
 char *remote_find(struct database db, const char *root, const char *url,
                   struct package_requirement requirement, const char *newer_than);
 char *pkgr_release(const char *newer_than);
+bool package_name_arg(const char *argument);
+bool install_packages(struct database db, const char *root, const char *repo,
+                      char *const *targets, size_t count, bool confirm);
 bool install_package(struct database db, const char *root, const char *repo,
                      const char *name, const char *path, bool upgrade, bool confirm);
 

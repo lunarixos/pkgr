@@ -75,6 +75,34 @@ EOF
         "$pkgr" --root build-root remove rust-example
     fi
 fi
+(
+    mkdir -p batch-repo batch-root batch-mixed batch-failure
+    for name in shared alpha beta; do
+        mkdir -p "batch-stage/$name/usr/bin"
+        printf '%s\n' "$name" >"batch-stage/$name/usr/bin/$name"
+        printf 'name=%s\nversion=1\narch=noarch\n' "$name" >batch.info
+        if [ "$name" != shared ]; then printf 'depend=shared\n' >>batch.info; fi
+        file=$("$pkgr" pack batch.info "batch-stage/$name")
+        mv "$file" batch-repo/
+    done
+    "$pkgr" --root batch-root --repo batch-repo install beta -y alpha alpha
+    printf 'alpha 1\nbeta 1\nshared 1\n' >batch-expected
+    "$pkgr" --root batch-root list >batch-actual
+    cmp batch-actual batch-expected
+    "$pkgr" --root batch-root --repo batch-repo install alpha beta --yes
+    "$pkgr" --root batch-mixed --repo batch-repo install alpha ./batch-repo/shared-1.noarch.pkgr.tar.gz
+    "$pkgr" --root batch-mixed list | grep -Fx 'shared 1'
+    expect_failure "$pkgr" --root batch-failure --repo batch-repo install alpha absent -y
+    test ! -e batch-failure/usr/bin/alpha
+    test ! -e batch-failure/usr/bin/shared
+    if command -v script >/dev/null && script --version 2>/dev/null | grep -q util-linux; then
+        export PKGR_BATCH_BIN="$pkgr" TERM=xterm NO_COLOR=1
+        printf 'n\n' | script -qe -c 'stty cols 80; exec "$PKGR_BATCH_BIN" --root batch-failure --repo batch-repo install alpha beta' /dev/null >batch-prompt
+        test "$(grep -c 'Apply these changes?' batch-prompt)" -eq 1
+        test ! -e batch-failure/usr/bin/alpha
+        test ! -e batch-failure/usr/bin/beta
+    fi
+)
 mkdir -p root/usr/bin stage/usr/bin stage/usr/share/pkgr-test
 printf 'original\n' >stage/usr/bin/example
 printf 'old documentation\n' >stage/usr/share/pkgr-test/old

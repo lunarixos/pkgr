@@ -59,7 +59,10 @@ In a terminal, install and upgrade show the selected versions and dependencies
 before asking `Apply these changes? [Y/n]`. Remove shows the installed package
 and asks before deleting it. Press Enter to continue, or type `n` to cancel.
 pkgr may download and cache packages before asking so it can read their dependencies.
-An `install --build` also builds the archive before asking.
+Pass several names or local archives to install them with one confirmation.
+For example, run `pkgr install fastfetch firefox`. pkgr resolves shared
+dependencies once and skips previously installed names in a multi-package
+request. An `install --build` builds the archive before asking.
 
 Downloads and numbered install or upgrade steps show the package on the left
 and the progress bar on the same row at the right edge. Use `pkgr install -y NAME` to skip the prompt. Both `-y` and `--yes`
