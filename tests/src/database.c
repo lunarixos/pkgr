@@ -449,9 +449,11 @@ static void backup_files(int root, int work, const struct package *pkg)
 }
 
 static void update_files(struct database db, int work, const struct package *before,
-                         const struct package *after)
+                         const struct package *after, struct progress_line *progress)
 {
+    size_t steps = before->file_count + after->file_count + 1;
     for (size_t i = 0; i < after->file_count; ++i) {
+        draw_progress(progress, (int)(100.0 * i / steps));
         const struct package_file *file = &after->files[i];
         char name[NAME_MAX + 1], staged[32];
         int parent = pkg_parent(db.root, file->path, true, name);
@@ -482,6 +484,7 @@ static void update_files(struct database db, int work, const struct package *bef
     }
 
     for (size_t i = 0; i < before->file_count; ++i) {
+        draw_progress(progress, (int)(100.0 * (after->file_count + i) / steps));
         const struct package_file *file = &before->files[i];
         char name[NAME_MAX + 1], backup[32];
         struct stat saved, current;
@@ -639,13 +642,15 @@ void db_apply(struct database db, const struct package_change *changes, size_t c
 
     start_work(db, BATCH);
     for (size_t i = 0; i < count; ++i) {
-        if (progress)
-            fprintf(stderr, "%s (%zu/%zu) %s\n", changes[i].upgrade ? "Upgrading" : "Installing",
-                    i + 1, count, after[i].name);
+        char label[NAME_MAX + 64];
+        snprintf(label, sizeof(label), "(%zu/%zu) %s %s", i + 1, count,
+                 changes[i].upgrade ? "upgrading" : "installing", after[i].name);
+        struct progress_line row = start_progress(label);
         int work = batch_package(batch, i, false);
-        update_files(db, work, &before[i], &after[i]);
+        update_files(db, work, &before[i], &after[i], &row);
         replace_record(db.dir, work, after[i].name, &after[i]);
         close(work);
+        draw_progress(&row, 100);
     }
     finish_work(db.dir, BATCH);
     close(batch);
@@ -725,7 +730,7 @@ void db_remove(struct database db, const char *name, bool confirm)
     int work = prepare_work(db);
     prepare_records(db, work, &before, &empty);
     start_work(db, PENDING);
-    update_files(db, work, &before, &empty);
+    update_files(db, work, &before, &empty, NULL);
     replace_record(db.dir, work, name, &empty);
     finish_work(db.dir, PENDING);
     close(work);

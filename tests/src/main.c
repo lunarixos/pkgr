@@ -9,11 +9,23 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+static bool progress_active;
+
+static void finish_progress_line(void)
+{
+    if (progress_active) {
+        fputc('\n', stderr);
+        progress_active = false;
+    }
+}
+
 _Noreturn void fail(const char *format, ...)
 {
+    finish_progress_line();
     va_list args;
     va_start(args, format);
     fputs("pkgr: ", stderr);
@@ -90,13 +102,13 @@ const char *temp_directory(void)
     return command_temp;
 }
 
-void run_tool(char *const args[], char *const fallback[], int output)
+static pid_t start_tool(char *const args[], char *const fallback[], int output, int errors)
 {
     pid_t child = fork();
     if (child < 0)
         syserror("fork", args[0]);
     if (child == 0) {
-        if (dup2(output, STDOUT_FILENO) >= 0) {
+        if (dup2(errors, STDERR_FILENO) >= 0 && dup2(output, STDOUT_FILENO) >= 0) {
             execvp(args[0], args);
             if (errno == ENOENT && fallback)
                 execvp(fallback[0], fallback);
@@ -104,12 +116,22 @@ void run_tool(char *const args[], char *const fallback[], int output)
         dprintf(STDERR_FILENO, "pkgr: run %s: %s\n", args[0], strerror(errno));
         _exit(127);
     }
+    return child;
+}
+
+static void wait_tool(pid_t child, const char *name)
+{
     int status;
     while (waitpid(child, &status, 0) < 0)
         if (errno != EINTR)
-            syserror("wait for", args[0]);
+            syserror("wait for", name);
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        fail("%s failed", args[0]);
+        fail("%s failed", name);
+}
+
+void run_tool(char *const args[], char *const fallback[], int output)
+{
+    wait_tool(start_tool(args, fallback, output, STDERR_FILENO), args[0]);
 }
 
 void sync_fd(int fd, const char *path)
@@ -127,6 +149,108 @@ bool has_suffix(const char *str, const char *suffix)
 bool interactive_output(void)
 {
     return isatty(STDERR_FILENO);
+}
+
+static int progress_width(void)
+{
+    const char *term = getenv("TERM");
+    struct winsize window;
+    if (!interactive_output() || !term || !strcmp(term, "dumb") ||
+        ioctl(STDERR_FILENO, TIOCGWINSZ, &window) != 0 || window.ws_col < 40)
+        return 0;
+    return window.ws_col - 1;
+}
+
+void draw_progress(struct progress_line *progress, int percent)
+{
+    if (!progress || !progress->animated || percent == progress->percent)
+        return;
+    int width = progress_width();
+    if (!width) {
+        finish_progress_line();
+        progress->animated = false;
+        return;
+    }
+    progress->percent = percent;
+    progress_active = true;
+    bool color = !getenv("NO_COLOR");
+    int bar = width < 58 ? width / 5 : width / 3;
+    if (bar > 48)
+        bar = 48;
+    int label = width - bar - 9;
+    int filled = percent * bar / 100;
+    char meter[49];
+    for (int i = 0; i < bar; ++i)
+        meter[i] = i < filled ? '=' : i == filled && percent > 0 ? '>' : '-';
+    meter[bar] = '\0';
+    fprintf(stderr, "\r\033[2K%s%-*.*s%s  [%s%s%s] %3d%%", color ? "\033[1m" : "",
+            label, label, progress->label, color ? "\033[0m" : "", color ? "\033[36m" : "",
+            meter, color ? "\033[0m" : "", percent);
+    if (percent == 100)
+        finish_progress_line();
+}
+
+struct progress_line start_progress(const char *label)
+{
+    struct progress_line progress = {label, -1, progress_width() != 0};
+    if (progress.animated)
+        draw_progress(&progress, 0);
+    else if (interactive_output())
+        fprintf(stderr, "%s\n", label);
+    return progress;
+}
+
+static void download_message(struct progress_line *progress, const char *message)
+{
+    const char *number = message + strspn(message, " \t#");
+    char *end;
+    double percent = strtod(number, &end);
+    if (end != number && *end == '%' && !end[1] && percent >= 0 && percent <= 100) {
+        if (percent < 100)
+            draw_progress(progress, (int)percent);
+        return;
+    }
+    if (!message[strspn(message, " \t#=-oO")])
+        return;
+    const char *error = strstr(message, "curl:");
+    finish_progress_line();
+    fprintf(stderr, "%s\n", error ? error : message);
+}
+
+void run_download(char *const args[], char *const fallback[], const char *label)
+{
+    if (!label || !interactive_output()) {
+        run_tool(args, fallback, STDERR_FILENO);
+        return;
+    }
+    int channel[2];
+    if (pipe2(channel, O_CLOEXEC) != 0)
+        syserror("open progress pipe for", args[0]);
+    FILE *meter = fdopen(channel[0], "r");
+    if (!meter)
+        syserror("open progress stream for", args[0]);
+    struct progress_line progress = start_progress(label);
+    pid_t child = start_tool(args, fallback, STDERR_FILENO, channel[1]);
+    close(channel[1]);
+
+    char message[PATH_MAX + 256];
+    size_t length = 0;
+    for (int ch; (ch = fgetc(meter)) != EOF;) {
+        if (ch == '\r' || ch == '\n' || length == sizeof(message) - 1) {
+            message[length] = '\0';
+            if (length)
+                download_message(&progress, message);
+            length = 0;
+        }
+        if (ch != '\r' && ch != '\n')
+            message[length++] = (char)ch;
+    }
+    message[length] = '\0';
+    if (length)
+        download_message(&progress, message);
+    fclose(meter);
+    wait_tool(child, args[0]);
+    draw_progress(&progress, 100);
 }
 
 bool needs_confirmation(bool assume_yes)

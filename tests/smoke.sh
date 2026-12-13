@@ -324,6 +324,18 @@ test -u admin/usr/bin/sudo
     cat >tools/curl <<'EOF'
 #!/bin/sh
 set -eu
+for arg; do
+    case "$arg" in
+        -fSL#)
+            printf '\r#=#=#\r################### 37.5%%' >&2
+            if [ -n "${PKGR_TEST_HTTP_ERROR:-}" ]; then
+                printf '\ncurl: (22) The requested URL returned error: 404\n' >&2
+                exit 22
+            fi
+            printf '\r################################ 100.0%%\n' >&2
+            ;;
+    esac
+done
 while [ "$1" != -o ]; do shift; done
 test "$3" = --
 name=${4##*/}
@@ -352,6 +364,27 @@ EOF
     test "$(grep -Fxc "$package" requests)" -eq 2
     cmp "remote/$package" "$cached"
     "$pkgr" --root cache-root remove cache-test
+
+    if command -v script >/dev/null && script --version 2>/dev/null | grep -q util-linux; then
+        mkdir progress-root narrow-root error-root
+        export TERM=xterm NO_COLOR=1 PKGR_TEST_BINARY="$pkgr"
+        script -qe -c 'stty cols 80 rows 24; exec "$PKGR_TEST_BINARY" --root progress-root install -y cache-test' \
+            /dev/null >progress.out
+        tr -d '\r' <progress.out >progress.rows
+        grep -Eq 'downloading cache-test +\[[=>-]+\] +37%.*downloading cache-test +\[=+\] 100%' progress.rows
+        grep -Eq '\(1/1\) installing cache-test +\[=+\] 100%' progress.rows
+        test "$(grep -Ec '^ *(#|\[)' progress.rows || :)" -eq 0
+
+        script -qe -c 'stty cols 28 rows 24; exec "$PKGR_TEST_BINARY" --root narrow-root install -y cache-test' \
+            /dev/null >narrow.out
+        grep -q 'downloading cache-test' narrow.out
+        test "$(grep -Ec '37%|100%|#{3,}' narrow.out || :)" -eq 0
+
+        PKGR_TEST_HTTP_ERROR=1 expect_failure script -qe -c \
+            'stty cols 80 rows 24; exec "$PKGR_TEST_BINARY" --root error-root install -y cache-test' /dev/null
+        grep -F 'curl: (22) The requested URL returned error: 404' expected.out
+        test "$(grep -c '100%' expected.out || :)" -eq 0
+    fi
 
     rm "$cached"
     printf 'invalid download\n' >"remote/$package"

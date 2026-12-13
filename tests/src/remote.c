@@ -27,17 +27,17 @@ static void check_url(const char *url)
         fail("remote repository requires an HTTPS base URL");
 }
 
-static void fetch(const char *url, const char *name, const char *path, bool package)
+static void fetch(const char *url, const char *name, const char *path, const char *package)
 {
     char *address = path_join(url, name);
     bool progress = package && interactive_output();
-    if (progress)
-        fprintf(stderr, "Downloading %s\n", name);
-    run_tool((char *[]){"curl", progress ? "-fSL#" : "-fsSL", "--proto", "=https",
-                        "--max-time", "120", "-o", (char *)path, "--", address, NULL},
-             progress ? (char *[]){"wget", "-T", "30", "-O", (char *)path, "--", address, NULL}
-                      : (char *[]){"wget", "-q", "-T", "30", "-O", (char *)path, "--", address, NULL},
-             STDERR_FILENO);
+    char label[NAME_MAX + 16];
+    if (package)
+        snprintf(label, sizeof(label), "downloading %s", package);
+    run_download((char *[]){"curl", progress ? "-fSL#" : "-fsSL", "--proto", "=https",
+                            "--max-time", "120", "-o", (char *)path, "--", address, NULL},
+                 (char *[]){"wget", "-q", "-T", "30", "-O", (char *)path, "--", address, NULL},
+                 package ? label : NULL);
     free(address);
 }
 
@@ -130,8 +130,8 @@ void repo_sync(const char *root, const char *url)
         syserror("read repository public key", key);
     if (interactive_output())
         fputs("Refreshing the signed package index...\n", stderr);
-    fetch(url, INDEX_NAME, index, false);
-    fetch(url, INDEX_SIGNATURE, signature, false);
+    fetch(url, INDEX_NAME, index, NULL);
+    fetch(url, INDEX_SIGNATURE, signature, NULL);
     struct stat status;
     if (stat(index, &status) != 0)
         syserror("stat", index);
@@ -256,7 +256,8 @@ static void cleanup_download(void)
         unlink(pending_download);
 }
 
-static const char *download_to_cache(const char *directory, const char *url, const char *name)
+static const char *download_to_cache(const char *directory, const char *url,
+                                     const struct index_entry *entry)
 {
     static bool registered;
     if (!registered && atexit(cleanup_download) != 0)
@@ -269,7 +270,7 @@ static const char *download_to_cache(const char *directory, const char *url, con
         syserror("create package download", path);
     close(fd);
     pending_download = path;
-    fetch(url, name, pending_download, true);
+    fetch(url, entry->filename, pending_download, entry->name);
     return pending_download;
 }
 
@@ -300,7 +301,7 @@ static char *cached_package(struct database db, const char *url, const struct in
     if (reuse && interactive_output())
         fprintf(stderr, "Using cached %s\n", entry->filename);
     if (!reuse) {
-        path = download_to_cache(directory, url, entry->filename);
+        path = download_to_cache(directory, url, entry);
         file_digest(path, digest);
         if (strcmp(digest, entry->digest))
             fail("SHA-256 mismatch for %s", entry->filename);
@@ -385,11 +386,9 @@ char *pkgr_release(const char *newer_than)
     char *address = path_join(url, filename);
     char *artifact = path_join(temp_directory(), filename);
     bool progress = interactive_output();
-    if (progress)
-        fputs("Downloading the pkgr release...\n", stderr);
-    run_tool((char *[]){"curl", "-q", progress ? "-fSL#" : "-fsSL", "--proto", "=https",
-                        "--proto-redir", "=https", "--max-time", "120",
-                        "-o", artifact, "--", address, NULL}, NULL, STDERR_FILENO);
+    run_download((char *[]){"curl", "-q", progress ? "-fSL#" : "-fsSL", "--proto", "=https",
+                            "--proto-redir", "=https", "--max-time", "120",
+                            "-o", artifact, "--", address, NULL}, NULL, "downloading pkgr");
     free(address);
 
     struct package pkg = {0};

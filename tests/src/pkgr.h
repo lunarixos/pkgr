@@ -7,10 +7,16 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-#define PKGR_VERSION "0.6.8"
+#define PKGR_VERSION "0.6.9"
 #define DEFAULT_REPO "usr/share/pkgr/repo"
 #define PACKAGE_SUFFIX ".pkgr.tar.gz"
 #define INDEX_HEADER "PKGR-INDEX-1\n"
+
+struct progress_line {
+    const char *label;
+    int percent;
+    bool animated;
+};
 
 struct package_file {
     char *path;
@@ -63,6 +69,9 @@ char *path_join(const char *base, const char *name);
 void remove_tree(const char *path);
 const char *temp_directory(void);
 void run_tool(char *const args[], char *const fallback[], int output);
+void run_download(char *const args[], char *const fallback[], const char *label);
+struct progress_line start_progress(const char *label);
+void draw_progress(struct progress_line *progress, int percent);
 void sync_fd(int fd, const char *path);
 bool valid_token(const char *text);
 bool has_suffix(const char *str, const char *suffix);

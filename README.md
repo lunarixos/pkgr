@@ -61,8 +61,8 @@ and asks before deleting it. Press Enter to continue, or type `n` to cancel.
 pkgr may download and cache packages before asking so it can read their dependencies.
 An `install --build` also builds the archive before asking.
 
-The terminal shows a download bar and numbered preparation and installation
-steps. Use `pkgr install -y NAME` to skip the prompt. Both `-y` and `--yes`
+Downloads and numbered install or upgrade steps show the package on the left
+and the progress bar on the same row at the right edge. Use `pkgr install -y NAME` to skip the prompt. Both `-y` and `--yes`
 work before the command, before the arguments, or after the arguments of
 `install`, `upgrade`, and `remove`. Commands without a terminal on standard
 input and standard error keep their noninteractive behavior.
