@@ -169,7 +169,19 @@ static void add_config(struct package *pkg, const char *path, const char *digest
         memcpy(config->digest, digest, 64);
 }
 
-void pkg_parse(FILE *stream, struct package *pkg, bool record)
+static void add_dependency(char ***list, size_t *count, const char *value)
+{
+    struct package_requirement requirement = pkg_requirement(value);
+    if (*count >= 256)
+        fail("too many dependencies");
+    for (size_t i = 0; i < *count; ++i)
+        if (!strcmp(pkg_requirement((*list)[i]).name, requirement.name))
+            fail("duplicate dependency: %s", requirement.name);
+    *list = grow_array(*list, *count + 1, sizeof(**list));
+    (*list)[(*count)++] = copy_string(value);
+}
+
+static void parse_manifest(FILE *stream, struct package *pkg, bool record, bool recipe)
 {
     char *line = NULL;
     size_t capacity = 0;
@@ -201,17 +213,11 @@ void pkg_parse(FILE *stream, struct package *pkg, bool record)
             if (strspn(value, "0123456789abcdef") != 64 || value[64] != ' ')
                 fail("invalid configuration digest");
             add_config(pkg, value + 65, value);
-        } else if (!strcmp(line, "depend")) {
-            struct package_requirement requirement = pkg_requirement(value);
-            if (pkg->dependency_count >= 256)
-                fail("too many dependencies");
-            for (size_t i = 0; i < pkg->dependency_count; ++i)
-                if (!strcmp(pkg_requirement(pkg->depends[i]).name, requirement.name))
-                    fail("duplicate dependency: %s", requirement.name);
-            pkg->depends = grow_array(pkg->depends, pkg->dependency_count + 1,
-                                      sizeof(*pkg->depends));
-            pkg->depends[pkg->dependency_count++] = copy_string(value);
-        } else if (record && !strcmp(line, "file"))
+        } else if (!strcmp(line, "depend"))
+            add_dependency(&pkg->depends, &pkg->dependency_count, value);
+        else if (recipe && !strcmp(line, "build-depend"))
+            add_dependency(&pkg->build_depends, &pkg->build_dependency_count, value);
+        else if (record && !strcmp(line, "file"))
             add_file(pkg, value);
         else
             fail("unknown manifest field '%s'", line);
@@ -225,6 +231,16 @@ void pkg_parse(FILE *stream, struct package *pkg, bool record)
         if (!strcmp(pkg->name, pkg_requirement(pkg->depends[i]).name))
             fail("package depends on itself: %s", pkg->name);
     sort_files(pkg);
+}
+
+void pkg_parse(FILE *stream, struct package *pkg, bool record)
+{
+    parse_manifest(stream, pkg, record, false);
+}
+
+void pkg_parse_recipe(FILE *stream, struct package *pkg)
+{
+    parse_manifest(stream, pkg, false, true);
 }
 
 void pkg_write(FILE *stream, const struct package *pkg, bool record)
@@ -283,6 +299,9 @@ void pkg_free(struct package *pkg)
     for (size_t i = 0; i < pkg->dependency_count; ++i)
         free(pkg->depends[i]);
     free(pkg->depends);
+    for (size_t i = 0; i < pkg->build_dependency_count; ++i)
+        free(pkg->build_depends[i]);
+    free(pkg->build_depends);
     for (size_t i = 0; i < pkg->file_count; ++i)
         free(pkg->files[i].path);
     free(pkg->files);
@@ -476,7 +495,7 @@ char *pkg_pack(const char *manifest, const char *root)
     if (manifest_fd < 0)
         syserror("open", manifest);
     FILE *stream = checked_stream(manifest_fd, "r");
-    pkg_parse(stream, &pkg, false);
+    pkg_parse_recipe(stream, &pkg);
     fclose(stream);
     char *filename;
     if (asprintf(&filename, "%s-%s.%s%s", pkg.name, pkg.version, pkg.arch, PACKAGE_SUFFIX) < 0)

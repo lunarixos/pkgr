@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-#define PKGR_VERSION "0.6.10"
+#define PKGR_VERSION "0.6.11"
 #define DEFAULT_REPO "usr/share/pkgr/repo"
 #define PACKAGE_SUFFIX ".pkgr.tar.gz"
 #define INDEX_HEADER "PKGR-INDEX-1\n"
@@ -52,6 +52,8 @@ struct package {
     size_t config_count;
     char **depends;
     size_t dependency_count;
+    char **build_depends;
+    size_t build_dependency_count;
     struct package_file *files;
     size_t file_count;
 };
@@ -85,6 +87,7 @@ struct package_config *pkg_config(const struct package *pkg, const char *path);
 void pkg_slot(char name[32], const char *prefix, size_t slot);
 void pkg_free(struct package *pkg);
 void pkg_parse(FILE *stream, struct package *pkg, bool record);
+void pkg_parse_recipe(FILE *stream, struct package *pkg);
 void pkg_write(FILE *stream, const struct package *pkg, bool record);
 const struct package_file *pkg_file(const struct package *pkg, const char *path);
 bool pkg_has_file(const struct package *pkg, const char *path);
@@ -95,7 +98,7 @@ char *repo_find(const char *directory, struct package_requirement requirement,
                 const char *newer_than);
 void repo_search(const char *directory, const char *filter);
 void repo_index(const char *directory);
-char *build_source(int argc, char **argv);
+char *build_source(int argc, char **argv, bool assume_yes);
 bool repo_is_remote(const char *url);
 bool repo_filename(const char *name);
 void file_digest(const char *path, char digest[65]);
@@ -107,6 +110,8 @@ char *pkgr_release(const char *newer_than);
 bool package_name_arg(const char *argument);
 bool install_packages(struct database db, const char *root, const char *repo,
                       char *const *targets, size_t count, bool confirm);
+bool install_requirements(struct database db, const char *root, const char *repo,
+                          char *const *requirements, size_t count, bool confirm);
 bool install_package(struct database db, const char *root, const char *repo,
                      const char *name, const char *path, bool upgrade, bool confirm);
 
@@ -116,6 +121,7 @@ bool upgrade_packages(struct database db, const char *root, const char *repo,
 int pkg_parent(int root, const char *path, bool create, char name[NAME_MAX + 1]);
 struct database db_open(const char *path, bool create);
 void db_close(struct database db);
+bool db_satisfies(struct database db, struct package_requirement requirement);
 bool db_installed(struct database db, const char *name, struct package *pkg);
 void db_check_install(struct database db, const struct package *pkg,
                       struct package *before, bool upgrade);

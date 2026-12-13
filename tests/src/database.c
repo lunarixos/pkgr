@@ -527,6 +527,15 @@ bool db_installed(struct database db, const char *name, struct package *pkg)
     return db.dir >= 0 && installed(db.dir, name, pkg);
 }
 
+bool db_satisfies(struct database db, struct package_requirement requirement)
+{
+    struct package pkg = {0};
+    bool satisfied = db_installed(db, requirement.name, &pkg) &&
+                     pkg_satisfies(requirement, pkg.version);
+    pkg_free(&pkg);
+    return satisfied;
+}
+
 void db_check_install(struct database db, const struct package *pkg,
                       struct package *before, bool upgrade)
 {

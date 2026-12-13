@@ -98,15 +98,12 @@ asset name. Lunarix uses that archive for offline updates too.
 ### Build from source
 
 Build upstream source as a regular user and install the resulting archive with
-pkgr so upgrades and removal can track its files. On Lunarix, install the
-optional development tools you need.
-
-~~~sh
-sudo pkgr install base-devel
-sudo pkgr install meson  # adds Python
-sudo pkgr install rust   # adds rustc and Cargo
-sudo pkgr install clang
-~~~
+pkgr so upgrades and removal can track its files. On Lunarix, pkgr installs
+`base-devel` and any missing recipe build dependencies from the configured
+system repository before running the build as your regular user. It asks
+before installing packages. Use `pkgr build -y SOURCE` to accept the changes
+automatically, including in a script without a terminal. A Git URL may
+prompt separately to install Git before pkgr can read the recipe.
 
 `base-devel` provides `bash`, `gcc`, `g++`, `make`, `cmake`, `ninja`,
 `pkg-config`, and Binutils on the normal terminal `PATH`. pkgr selects the
@@ -131,6 +128,22 @@ for a CMake, Meson, Make, or Cargo build file, in that order. CMake, Meson,
 and Make projects must support staging their install with `DESTDIR`. Cargo
 projects need an installable binary target. For a workspace, select the
 member directory when building from a Git URL.
+
+Declare one `build-depend=` line per build-only package in `package.info`.
+For example, a recipe that uses Meson and requires a specific Python version
+can use the following fields.
+
+~~~ini
+build-depend=meson
+build-depend=python>=3.14
+~~~
+
+The fields accept a package name, a minimum version (`>=`), or an exact version
+(`=`). Use `depend=` for dependencies of the installed package. Build-only
+fields are omitted from the binary archive, and packages installed during the
+build stay on the build host. With `install --build`, `--root` and `--repo`
+apply to installing the resulting archive. Build dependencies use the running
+Lunarix system and its configured repository.
 
 Automatic packages use the source name and the Git version, or version `0`
 for a plain directory. On Lunarix they depend on `base-devel`, which provides

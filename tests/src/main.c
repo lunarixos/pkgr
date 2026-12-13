@@ -310,14 +310,14 @@ static const char *const usage =
     "  adopt FILE                Register matching files from a trusted archive\n"
     "  recover                   Recover an interrupted package transaction\n"
     "\n"
-    "Source builds on Lunarix require base-devel.\n"
+    "Source builds on Lunarix install missing recipe build dependencies and base-devel.\n"
     "\n"
     "Options:\n"
     "  -r, --root DIR            Installation root (default /)\n"
     "  -R, --repo LOCATION       Local directory or HTTPS repository (overrides PKGR_REPO and\n"
     "                            <root>/usr/share/pkgr/repo)\n"
     "  -y, --yes                 Skip confirmation for package changes\n"
-    "                            Also accepted after install, upgrade, or remove\n"
+    "                            Also accepted after build, install, upgrade, or remove\n"
     "  -h, --help                Show help\n"
     "  -v, --version             Show the version\n";
 
@@ -433,7 +433,8 @@ int main(int argc, char **argv)
     bool install = !strcmp(command, "install");
     bool upgrade = !strcmp(command, "upgrade");
     bool remove = !strcmp(command, "remove");
-    if (install || upgrade || remove) {
+    bool source_build = !strcmp(command, "build");
+    if (install || upgrade || remove || source_build) {
         if (count && yes_option(args[0])) {
             assume_yes = true;
             ++args;
@@ -467,10 +468,10 @@ int main(int argc, char **argv)
         free(result);
         return 0;
     }
-    if (!strcmp(command, "build")) {
+    if (source_build) {
         if (count < 1 || count > 3)
             return usage_error("build requires DIRECTORY or URL [DIR [REF]]");
-        char *result = build_source(count, args);
+        char *result = build_source(count, args, assume_yes);
         puts(result);
         free(result);
         return 0;
@@ -507,12 +508,20 @@ int main(int argc, char **argv)
     }
 
 
-    if (install && count && strcmp(args[0], "--build")) {
+    bool needed = install && count && !strcmp(args[0], "--needed");
+    if (needed) {
+        ++args;
+        --count;
+        if (!count)
+            return usage_error("install --needed requires at least one package");
+        for (int i = 0; i < count; ++i)
+            (void)pkg_requirement(args[i]);
+    } else if (install && count && strcmp(args[0], "--build")) {
         for (int i = 0; i < count; ++i)
             if (args[i][0] == '-')
                 return usage_error("invalid install option or package name");
     }
-    bool named_install = install && count > 0;
+    bool named_install = install && !needed && count > 0;
     bool any_name = false;
     for (int i = 0; i < count; ++i) {
         bool name = package_name_arg(args[i]);
@@ -578,7 +587,8 @@ int main(int argc, char **argv)
     bool confirm = needs_confirmation(assume_yes);
     if (build && interactive_output())
         fprintf(stderr, "Building %s...\n", args[1]);
-    char *artifact = build ? build_source(count - 1, args + 1) : NULL;
+    char *artifact = build ? build_source(count - 1, args + 1, assume_yes) : NULL;
+    int result = 0;
     if (install || upgrade) {
         const char *target = artifact ? artifact : args[0];
         bool all = upgrade && !strcmp(target, "--all");
@@ -586,17 +596,21 @@ int main(int argc, char **argv)
         bool batch = install && !build && count > 1;
         bool from_release = upgrade && !strcmp(target, "pkgr") && !explicit_repo;
         char *directory = repository_path(root, repo);
-        if ((all || (batch ? any_name : by_name)) && !from_release && repo_is_remote(directory))
+        if ((needed || all || (batch ? any_name : by_name)) && !from_release && repo_is_remote(directory))
             repo_sync(root, directory);
         struct database db = db_open(root, install);
         bool proceed;
-        if (batch)
+        if (needed)
+            proceed = install_requirements(db, root, directory, args, (size_t)count, confirm);
+        else if (batch)
             proceed = install_packages(db, root, directory, args, (size_t)count, confirm);
         else if (upgrade && (all || by_name))
             proceed = upgrade_packages(db, root, directory, all ? NULL : target, from_release, confirm);
         else
             proceed = install_package(db, root, directory, by_name ? target : NULL,
                                       by_name ? NULL : target, upgrade, confirm);
+        if (needed && !proceed)
+            result = 1;
         if (upgrade && proceed)
             deploy_boot(root);
         db_close(db);
@@ -613,5 +627,5 @@ int main(int argc, char **argv)
     }
     free(artifact);
     free(configured);
-    return 0;
+    return result;
 }

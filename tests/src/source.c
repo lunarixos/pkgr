@@ -50,11 +50,11 @@ static const char *build_workspace(void)
     return build_work;
 }
 
-static const char *build_environment(void)
+static bool is_lunarix(void)
 {
     FILE *release = fopen("/etc/os-release", "r");
     if (!release)
-        return NULL;
+        return false;
 
     char *line = NULL;
     size_t capacity = 0;
@@ -69,13 +69,52 @@ static const char *build_environment(void)
     }
     free(line);
     fclose(release);
-    if (!lunarix)
-        return NULL;
+    return lunarix;
+}
 
-    const char *launcher = "/usr/bin/lunarix-devel";
-    if (access(launcher, X_OK) != 0)
-        fail("source builds on Lunarix require base-devel; run 'pkgr install base-devel' as root");
-    return launcher;
+static void ensure_dependencies(const char *bootstrap, char *const *depends, size_t count,
+                                bool lunarix, bool assume_yes)
+{
+    if (!bootstrap && !count)
+        return;
+
+    struct database db = db_open("/", false);
+    const char *missing = NULL;
+    for (size_t i = 0; i < count; ++i) {
+        struct package_requirement requirement = pkg_requirement(depends[i]);
+        if (bootstrap && !strcmp(bootstrap, requirement.name))
+            bootstrap = NULL;
+        if (!db_satisfies(db, requirement))
+            missing = depends[i];
+    }
+    if (bootstrap && !db_satisfies(db, pkg_requirement(bootstrap)))
+        missing = bootstrap;
+    db_close(db);
+    if (!missing)
+        return;
+    if (!lunarix)
+        fail("build dependency %s is missing from pkgr's database; automatic installation requires Lunarix", missing);
+    if (!assume_yes && !needs_confirmation(false))
+        fail("missing build dependency %s; rerun with -y to allow installation without a terminal", missing);
+
+    char **command = grow_array(NULL, count + 7, sizeof(*command));
+    size_t offset = 0;
+    command[offset++] = "/usr/bin/sudo";
+    command[offset++] = "/usr/bin/pkgr";
+    if (assume_yes)
+        command[offset++] = "--yes";
+    command[offset++] = "install";
+    command[offset++] = "--needed";
+    if (count) {
+        memcpy(command + offset, depends, count * sizeof(*depends));
+        offset += count;
+    }
+    if (bootstrap)
+        command[offset++] = (char *)bootstrap;
+    command[offset] = NULL;
+    fputs("Resolving build dependencies...\n", stderr);
+    run_tool(command, NULL, STDERR_FILENO);
+    free(command);
 }
 
 static void run_builder(const char *directory, const char *launcher, const char *stage,
@@ -167,8 +206,8 @@ static char *source_version(char *directory, bool git, const char *work)
     return version;
 }
 
-static char *build_directory(char *directory, const char *launcher, const char *url,
-                             bool git)
+static char *build_directory(char *directory, const char *url, bool git, bool lunarix,
+                             bool assume_yes)
 {
     char *work = path_join(build_workspace(), "work");
     char *stage = path_join(work, "stage");
@@ -179,6 +218,21 @@ static char *build_directory(char *directory, const char *launcher, const char *
     if (recipe && !source_file(directory, "build.sh"))
         fail("a pkgr recipe in %s needs both package.info and build.sh", directory);
     char *manifest = path_join(recipe ? directory : work, "package.info");
+    struct package metadata = {0};
+    if (recipe) {
+        FILE *stream = fopen(manifest, "r");
+        if (!stream)
+            syserror("open", manifest);
+        pkg_parse_recipe(stream, &metadata);
+        fclose(stream);
+    }
+    ensure_dependencies(lunarix ? "base-devel" : NULL, metadata.build_depends,
+                        metadata.build_dependency_count, lunarix, assume_yes);
+    pkg_free(&metadata);
+    const char *launcher = lunarix ? "/usr/bin/lunarix-devel" : NULL;
+    if (launcher && access(launcher, X_OK) != 0)
+        fail("base-devel is installed without %s", launcher);
+
     if (recipe) {
         char *script = path_join(directory, "build.sh");
         run_builder(directory, launcher, "", (char *[]){"/bin/sh", script, stage, work, NULL});
@@ -239,11 +293,11 @@ static char *resolve_local(const char *source)
     return directory;
 }
 
-char *build_source(int argc, char **argv)
+char *build_source(int argc, char **argv, bool assume_yes)
 {
     if (geteuid() == 0)
         fail("run source builds as a regular user, then install the resulting archive");
-    const char *launcher = build_environment();
+    bool lunarix = is_lunarix();
     char *source = argv[0];
     char *expanded_url = NULL;
     if (!strncmp(source, "github.com/", sizeof("github.com/") - 1)) {
@@ -257,13 +311,15 @@ char *build_source(int argc, char **argv)
         if (argc != 1)
             fail("a local source directory takes one argument");
         char *directory = resolve_local(source);
-        char *archive = build_directory(directory, launcher, NULL, false);
+        char *archive = build_directory(directory, NULL, false, lunarix, assume_yes);
         free(directory);
         return archive;
     }
     if (argc == 3 && (!*argv[2] || argv[2][0] == '-'))
         fail("invalid Git revision");
 
+    if (lunarix && access("/usr/bin/git", X_OK) != 0)
+        ensure_dependencies("git", NULL, 0, lunarix, assume_yes);
     char *checkout = path_join(build_workspace(), "source");
     run_tool((char *[]){"git", "clone", "--", source, checkout, NULL}, NULL, STDERR_FILENO);
     if (argc == 3)
@@ -277,8 +333,8 @@ char *build_source(int argc, char **argv)
     size_t prefix = strlen(checkout);
     if (strncmp(directory, checkout, prefix) || (directory[prefix] && directory[prefix] != '/'))
         fail("source directory is outside the Git checkout");
-    char *archive = build_directory(directory, launcher,
-                                    !strcmp(directory, checkout) ? source : NULL, true);
+    char *archive = build_directory(directory, !strcmp(directory, checkout) ? source : NULL,
+                                    true, lunarix, assume_yes);
     free(directory);
     free(path);
     free(checkout);

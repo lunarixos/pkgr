@@ -95,12 +95,34 @@ fi
     expect_failure "$pkgr" --root batch-failure --repo batch-repo install alpha absent -y
     test ! -e batch-failure/usr/bin/alpha
     test ! -e batch-failure/usr/bin/shared
+    mkdir -p needed-root
+    printf 'name=shared\nversion=2\narch=noarch\nbuild-depend=build-only>=1\n' >batch.info
+    file=$("$pkgr" pack batch.info batch-stage/shared)
+    tar -xOf "$file" .PKGRINFO >binary.info
+    test "$(cat binary.info)" = "$(printf 'name=shared\nversion=2\narch=noarch\n')"
+    printf 'build-depend=bad<1\n' >>batch.info
+    expect_failure "$pkgr" pack batch.info batch-stage/shared
+    mv "$file" batch-repo/
+    "$pkgr" --root needed-root --repo batch-repo install --needed alpha 'shared=1' -y
+    "$pkgr" --root needed-root list | grep -Fx 'shared 1'
+    expect_failure "$pkgr" --root needed-root --repo batch-repo install --needed 'shared>=2' absent -y
+    "$pkgr" --root needed-root list | grep -Fx 'shared 1'
+    "$pkgr" --root needed-root --repo batch-repo install --needed 'shared>=2' beta -y
+    "$pkgr" --root needed-root list | grep -Fx 'shared 2'
+    "$pkgr" --root needed-root --repo batch-repo install --needed 'shared>=2' -y
+    expect_failure "$pkgr" --root needed-root --repo batch-repo install --needed 'shared=1' -y
     if command -v script >/dev/null && script --version 2>/dev/null | grep -q util-linux; then
         export PKGR_BATCH_BIN="$pkgr" TERM=xterm NO_COLOR=1
         printf 'n\n' | script -qe -c 'stty cols 80; exec "$PKGR_BATCH_BIN" --root batch-failure --repo batch-repo install alpha beta' /dev/null >batch-prompt
         test "$(grep -c 'Apply these changes?' batch-prompt)" -eq 1
         test ! -e batch-failure/usr/bin/alpha
         test ! -e batch-failure/usr/bin/beta
+        if printf 'n\n' | script -qe -c 'exec "$PKGR_BATCH_BIN" --root batch-failure --repo batch-repo install --needed alpha beta' /dev/null >batch-needed-prompt; then
+            echo 'declining build dependencies should stop the build' >&2
+            exit 1
+        fi
+        test "$(grep -c 'Apply these changes?' batch-needed-prompt)" -eq 1
+        test ! -e batch-failure/usr/bin/alpha
     fi
 )
 mkdir -p root/usr/bin stage/usr/bin stage/usr/share/pkgr-test
