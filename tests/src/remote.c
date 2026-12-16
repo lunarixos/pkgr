@@ -181,7 +181,7 @@ void repo_sync(const char *root, const char *url)
     printf("Synced %s\n", url);
 }
 
-static FILE *open_index(struct database db, const char *root, const char *url)
+FILE *remote_open(struct database db, const char *root, const char *url)
 {
     check_url(url);
     int fd = db.dir < 0 ? -1 : openat(db.dir, CACHE_NAME, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -215,7 +215,7 @@ static bool matching_arch(const struct index_entry *entry, const char *arch)
 void remote_search(const char *root, const char *url, const char *filter)
 {
     struct database db = db_open(root, false);
-    FILE *index = open_index(db, root, url);
+    FILE *index = remote_open(db, root, url);
     db_close(db);
     struct utsname system;
     if (uname(&system) != 0)
@@ -323,11 +323,13 @@ static char *cached_package(struct database db, const char *url, const struct in
     return archive;
 }
 
-char *remote_find(struct database db, const char *root, const char *url,
+char *remote_find(struct database db, FILE *index, const char *url,
                   struct package_requirement requirement, const char *newer_than)
 {
     const char *name = requirement.name;
-    FILE *index = open_index(db, root, url);
+    off_t start = ftello(index);
+    if (start < 0)
+        syserror("read position", CACHE_NAME);
     struct utsname system;
     if (uname(&system) != 0)
         syserror("read", "machine architecture");
@@ -355,7 +357,8 @@ char *remote_find(struct database db, const char *root, const char *url,
         arch = copy_string(entry.arch);
         strcpy(expected_digest, entry.digest);
     }
-    fclose(index);
+    if (fseeko(index, start, SEEK_SET) != 0)
+        syserror("rewind", CACHE_NAME);
     if (ambiguous)
         fail("ambiguous repository version: %s %s", name, version);
     if (!filename) {

@@ -12,6 +12,8 @@ struct install_plan {
     struct database db;
     const char *root;
     const char *repo;
+    FILE *remote;
+    struct local_repository *local;
     struct package_change *entries;
     size_t count;
     struct install_target *targets;
@@ -25,12 +27,17 @@ struct dependency {
     const struct dependency *parent;
 };
 
-static char *find_archive(const struct install_plan *plan, struct package_requirement requirement,
+static char *find_archive(struct install_plan *plan, struct package_requirement requirement,
                           const char *newer_than)
 {
-    if (repo_is_remote(plan->repo))
-        return remote_find(plan->db, plan->root, plan->repo, requirement, newer_than);
-    return repo_find(plan->repo, requirement, newer_than);
+    if (repo_is_remote(plan->repo)) {
+        if (!plan->remote)
+            plan->remote = remote_open(plan->db, plan->root, plan->repo);
+        return remote_find(plan->db, plan->remote, plan->repo, requirement, newer_than);
+    }
+    if (!plan->local)
+        plan->local = repo_open(plan->repo);
+    return repo_find(plan->local, plan->repo, requirement, newer_than);
 }
 
 static const struct package_change *planned(const struct install_plan *plan, const char *name)
@@ -135,6 +142,10 @@ static int compare_changes(const void *left, const void *right)
 
 static bool apply_plan(struct install_plan *plan, bool confirm)
 {
+    if (plan->remote)
+        fclose(plan->remote);
+    repo_close(plan->local);
+
     if (interactive_output() && plan->count) {
         for (size_t i = 0; i < plan->count; ++i) {
             const struct package_change *change = &plan->entries[i];

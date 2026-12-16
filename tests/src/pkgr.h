@@ -94,8 +94,11 @@ bool pkg_has_file(const struct package *pkg, const char *path);
 void pkg_read(const char *path, struct package *pkg, int stage, bool metadata_only);
 char *pkg_pack(const char *manifest, const char *root);
 void pkg_print(const struct package *pkg);
-char *repo_find(const char *directory, struct package_requirement requirement,
-                const char *newer_than);
+struct local_repository;
+struct local_repository *repo_open(const char *directory);
+void repo_close(struct local_repository *repo);
+char *repo_find(const struct local_repository *repo, const char *directory,
+                struct package_requirement requirement, const char *newer_than);
 void repo_search(const char *directory, const char *filter);
 void repo_index(const char *directory);
 char *build_source(int argc, char **argv, bool assume_yes);
@@ -104,7 +107,8 @@ bool repo_filename(const char *name);
 void file_digest(const char *path, char digest[65]);
 void repo_sync(const char *root, const char *url);
 void remote_search(const char *root, const char *url, const char *filter);
-char *remote_find(struct database db, const char *root, const char *url,
+FILE *remote_open(struct database db, const char *root, const char *url);
+char *remote_find(struct database db, FILE *index, const char *url,
                   struct package_requirement requirement, const char *newer_than);
 char *pkgr_release(const char *newer_than);
 bool package_name_arg(const char *argument);

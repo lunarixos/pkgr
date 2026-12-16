@@ -436,6 +436,18 @@ EOF
         test "$(grep -c '100%' expected.out || :)" -eq 0
     fi
 
+    mkdir batch-cache-root
+    mv cache-stage/usr/bin/cache-example cache-stage/usr/bin/cache-other
+    printf 'name=cache-other\nversion=1\narch=noarch\n' >cache-package.info
+    other=$("$pkgr" pack cache-package.info cache-stage)
+    mv "$other" remote/
+    "$pkgr" index remote >remote/index.tsv
+    openssl dgst -sha256 -sign cache-key.pem -out remote/index.tsv.sig remote/index.tsv
+    "$pkgr" --root batch-cache-root install cache-other cache-test -y
+    "$pkgr" --root batch-cache-root list >batch-cache-list
+    printf 'cache-other 1\ncache-test 1\n' >batch-cache-expected
+    cmp batch-cache-list batch-cache-expected
+
     rm "$cached"
     printf 'invalid download\n' >"remote/$package"
     expect_failure "$pkgr" --root cache-root install cache-test
