@@ -348,7 +348,7 @@ static void check_dependents(int db, const char *name)
     closedir(dir);
 }
 
-static void check_owners(int db, const struct package *candidate)
+static void check_owners(int db, const struct package *candidates, size_t count)
 {
     DIR *dir = entries_at(db);
     for (struct dirent *entry; (entry = next_entry(dir)); ) {
@@ -357,10 +357,16 @@ static void check_owners(int db, const struct package *candidate)
         struct package installed_pkg = {0};
         if (!read_record(db, entry->d_name, &installed_pkg))
             fail("package record disappeared: %s", entry->d_name);
-        if (strcmp(candidate->name, installed_pkg.name) != 0)
-            for (size_t i = 0; i < candidate->file_count; ++i)
-                if (pkg_has_file(&installed_pkg, candidate->files[i].path))
-                    fail("%s already owns %s", installed_pkg.name, candidate->files[i].path);
+        for (size_t i = 0; i < count; ++i) {
+            const struct package *candidate = &candidates[i];
+            if (!strcmp(candidate->name, installed_pkg.name))
+                continue;
+            for (size_t j = 0; j < candidate->file_count; ++j) {
+                const char *path = candidate->files[j].path;
+                if (pkg_has_file(&installed_pkg, path))
+                    fail("%s already owns %s", installed_pkg.name, path);
+            }
+        }
         pkg_free(&installed_pkg);
     }
     closedir(dir);
@@ -412,14 +418,12 @@ static bool config_modified(int parent, const char *name, const struct stat *st,
 
 static void config_digests(struct package *pkg, int work)
 {
-    for (size_t i = 0; i < pkg->file_count; ++i) {
-        const struct package_file *file = &pkg->files[i];
-        struct package_config *config = pkg_config(pkg, file->path);
-        if (config) {
-            char slot[32];
-            pkg_slot(slot, "new", file->slot);
-            digest_at(work, slot, config->digest);
-        }
+    for (size_t i = 0; i < pkg->config_count; ++i) {
+        struct package_config *config = &pkg->configs[i];
+        const struct package_file *file = pkg_file(pkg, config->path);
+        char slot[32];
+        pkg_slot(slot, "new", file->slot);
+        digest_at(work, slot, config->digest);
     }
 }
 
@@ -640,13 +644,17 @@ void db_apply(struct database db, const struct package_change *changes, size_t c
             fail("package archive changed after planning: %s", changes[i].path);
         db_check_install(db, &after[i], &before[i], changes[i].upgrade);
         after[i].essential |= before[i].essential;
-        check_owners(db.dir, &after[i]);
+        close(work);
+    }
+    check_owners(db.dir, after, count);
+    check_batch(db, after, count);
+    for (size_t i = 0; i < count; ++i) {
+        int work = batch_package(batch, i, false);
         preflight_files(db, &before[i], &after[i]);
         config_digests(&after[i], work);
         prepare_records(db, work, &before[i], &after[i]);
         close(work);
     }
-    check_batch(db, after, count);
     sync_fd(batch, PREPARE);
 
     start_work(db, BATCH);
@@ -698,7 +706,7 @@ void db_adopt(struct database db, const char *path)
     pkg_read(path, &after, work, false);
     db_check_install(db, &after, &before, false);
     check_dependencies(db, &after, NULL, 0);
-    check_owners(db.dir, &after);
+    check_owners(db.dir, &after, 1);
     config_digests(&after, work);
     for (size_t i = 0; i < after.file_count; ++i) {
         const struct package_file *file = &after.files[i];
