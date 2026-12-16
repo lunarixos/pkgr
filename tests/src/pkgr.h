@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-#define PKGR_VERSION "0.6.11"
+#define PKGR_VERSION "0.6.12"
 #define DEFAULT_REPO "usr/share/pkgr/repo"
 #define PACKAGE_SUFFIX ".pkgr.tar.gz"
 #define INDEX_HEADER "PKGR-INDEX-1\n"
